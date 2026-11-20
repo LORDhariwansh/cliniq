@@ -1,0 +1,77 @@
+const API_BASE = '/api/v1';
+
+export class ApiError extends Error {
+  status: number;
+  data: any;
+
+  constructor(status: number, message: string, data?: any) {
+    super(message);
+    this.status = status;
+    this.data = data;
+    this.name = 'ApiError';
+  }
+}
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem('ponytail_token');
+}
+
+export function setStoredToken(token: string): void {
+  localStorage.setItem('ponytail_token', token);
+}
+
+export function clearStoredToken(): void {
+  localStorage.removeItem('ponytail_token');
+  localStorage.removeItem('ponytail_user');
+}
+
+export async function apiRequest<T = any>(
+  endpoint: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(options.headers || {});
+
+  if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      headers,
+    });
+
+    if (response.status === 401) {
+      // If unauthorized, clear token and notify session expired if not on login
+      if (!endpoint.includes('/auth/login') && !endpoint.includes('/auth/quick-pin-login')) {
+        clearStoredToken();
+        window.dispatchEvent(new Event('auth:unauthorized'));
+      }
+    }
+
+    const contentType = response.headers.get('content-type');
+    let data: any = null;
+    if (contentType && contentType.includes('application/json')) {
+      data = await response.json();
+    } else {
+      data = await response.text();
+    }
+
+    if (!response.ok) {
+      const errorMsg = data?.detail || data?.message || `HTTP ${response.status}: Request failed`;
+      throw new ApiError(response.status, errorMsg, data);
+    }
+
+    return data as T;
+  } catch (err: any) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(0, err.message || 'Network connection failed. Operating in offline mode.');
+  }
+}
