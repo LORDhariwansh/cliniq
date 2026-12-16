@@ -72,6 +72,7 @@ export const SettingsPage: React.FC = () => {
   // Staff Accounts & Password Management (Supabase Auth)
   const [staffList, setStaffList] = useState<any[]>([]);
   const [newStaff, setNewStaff] = useState({ full_name: '', email: '', password: '', role: 'RECEPTIONIST', phone: '' });
+  const [linkStaff, setLinkStaff] = useState({ full_name: '', email: '', role: 'RECEPTIONIST' });
   const [newPassword, setNewPassword] = useState('');
   const [isStaffBusy, setIsStaffBusy] = useState(false);
 
@@ -81,16 +82,47 @@ export const SettingsPage: React.FC = () => {
     try {
       const { data: sessionData } = await client.auth.getSession();
       const jwt = sessionData?.session?.access_token;
-      if (!jwt) return;
-      const resp = await fetch(getFunctionUrl('staff-admin'), {
-        headers: { Authorization: `Bearer ${jwt}` },
-      });
-      if (resp.ok) {
-        const json = await resp.json();
-        setStaffList(Array.isArray(json.staff) ? json.staff : []);
+      if (jwt) {
+        const resp = await fetch(getFunctionUrl('staff-admin'), {
+          headers: { Authorization: `Bearer ${jwt}` },
+        }).catch(() => null);
+        if (resp && resp.ok) {
+          const json = await resp.json();
+          setStaffList(Array.isArray(json.staff) ? json.staff : []);
+          return;
+        }
+      }
+      // Fallback to RBAC-enforced Postgres RPC when staff-admin Edge Function is not yet deployed
+      const { data: rpcStaff } = await client.rpc('list_clinic_staff_profiles');
+      if (Array.isArray(rpcStaff)) {
+        setStaffList(rpcStaff);
       }
     } catch {
-      // Edge function might not be deployed yet
+      // Caller lacks ADMIN/DOCTOR staff view privileges
+    }
+  };
+
+  const handleLinkExistingAuthUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const client = getSupabaseClient();
+    if (!client) return;
+    setIsStaffBusy(true);
+    setError(null);
+    try {
+      const { data, error: rpcErr } = await client.rpc('link_clinic_staff_profile', {
+        p_email: linkStaff.email,
+        p_role: linkStaff.role,
+        p_full_name: linkStaff.full_name || null,
+      });
+      if (rpcErr) throw new Error(rpcErr.message);
+      setSaveSuccess(`Linked existing Auth user ${linkStaff.email} cleanly as ${data?.role || linkStaff.role}.`);
+      setLinkStaff({ full_name: '', email: '', role: 'RECEPTIONIST' });
+      await loadStaff();
+      setTimeout(() => setSaveSuccess(null), 5000);
+    } catch (err: any) {
+      setError(err?.message || 'Unable to link Auth account.');
+    } finally {
+      setIsStaffBusy(false);
     }
   };
 
@@ -1051,7 +1083,13 @@ export const SettingsPage: React.FC = () => {
                       <p className="text-slate-500">{s.email}</p>
                     </div>
                     <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 font-bold text-[10px]">
-                      {(s.user_roles || []).map((ur: any) => ur?.roles?.name).filter(Boolean).join(', ') || 'STAFF'}
+                      {(
+                        Array.isArray(s.roles)
+                          ? s.roles
+                          : (s.user_roles || []).map((ur: any) => ur?.roles?.name)
+                      )
+                        .filter(Boolean)
+                        .join(', ') || 'STAFF'}
                     </span>
                   </div>
                 ))}
@@ -1125,6 +1163,49 @@ export const SettingsPage: React.FC = () => {
                 {isStaffBusy ? 'Creating Account...' : 'Create Staff Account'}
               </button>
             </form>
+
+            <div className="pt-4 border-t border-slate-100 space-y-3">
+              <h4 className="text-xs font-bold text-slate-800">Link Pre-Registered Supabase Auth User</h4>
+              <p className="text-[11px] text-slate-500">
+                Link an email already created in Supabase Authentication without creating duplicate Auth users.
+              </p>
+              <form onSubmit={handleLinkExistingAuthUser} className="space-y-2.5 text-xs">
+                <input
+                  type="email"
+                  required
+                  value={linkStaff.email}
+                  onChange={(e) => setLinkStaff({ ...linkStaff, email: e.target.value })}
+                  placeholder="existing-staff@clinic.com"
+                  className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={linkStaff.full_name}
+                    onChange={(e) => setLinkStaff({ ...linkStaff, full_name: e.target.value })}
+                    placeholder="Display Name (optional)"
+                    className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                  />
+                  <select
+                    value={linkStaff.role}
+                    onChange={(e) => setLinkStaff({ ...linkStaff, role: e.target.value })}
+                    className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                  >
+                    <option value="RECEPTIONIST">Receptionist</option>
+                    <option value="PHARMACIST">Pharmacist</option>
+                    <option value="DOCTOR">Doctor (Admin only)</option>
+                    <option value="ADMIN">Clinic Admin (Admin only)</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={isStaffBusy}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs"
+                >
+                  {isStaffBusy ? 'Linking...' : 'Link Existing Auth User'}
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       )}

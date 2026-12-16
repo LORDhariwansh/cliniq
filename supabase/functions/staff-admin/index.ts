@@ -190,9 +190,6 @@ serve(async (req: Request) => {
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return jsonResponse({ error: "Valid email address is required" }, 400, req);
     }
-    if (password.length < 8) {
-      return jsonResponse({ error: "Password must be at least 8 characters" }, 400, req);
-    }
     if (fullName.length < 2) {
       return jsonResponse({ error: "Full name is required" }, 400, req);
     }
@@ -207,23 +204,62 @@ serve(async (req: Request) => {
         req,
       );
     }
+    let authUid = "";
+    const action = String(body?.action ?? "create_staff");
 
-    const { data: authCreated, error: authCreateErr } = await svc.auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-      user_metadata: { full_name: fullName, role: roleName, clinic_id: targetClinicId },
-    });
+    if (action === "link_existing") {
+      // Find existing Supabase Auth user without creating duplicates
+      const { data: listData, error: listErr } = await svc.auth.admin.listUsers({
+        page: 1,
+        perPage: 1000,
+      });
+      if (listErr) {
+        return jsonResponse({ error: listErr.message || "Unable to look up existing Auth users" }, 500, req);
+      }
+      const matched = (listData?.users ?? []).find(
+        (u) => String(u.email ?? "").trim().toLowerCase() === email,
+      );
+      if (!matched) {
+        return jsonResponse({ error: `No existing Supabase Auth account found for ${email}` }, 404, req);
+      }
+      authUid = matched.id;
+    } else {
+      if (password.length < 8) {
+        return jsonResponse({ error: "Password must be at least 8 characters" }, 400, req);
+      }
+      const { data: authCreated, error: authCreateErr } = await svc.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+        user_metadata: { full_name: fullName, role: roleName, clinic_id: targetClinicId },
+      });
 
-    if (authCreateErr || !authCreated?.user) {
+      if (authCreateErr || !authCreated?.user) {
+        return jsonResponse(
+          { error: authCreateErr?.message || "Failed to provision Supabase Auth account" },
+          400,
+          req,
+        );
+      }
+      authUid = authCreated.user.id;
+    }
+
+    // Check if public.users profile already exists for this Auth user
+    const { data: existingProf } = await svc
+      .from("users")
+      .select("id, clinic_id")
+      .eq("auth_user_id", authUid)
+      .eq("is_deleted", false)
+      .maybeSingle();
+
+    if (existingProf) {
       return jsonResponse(
-        { error: authCreateErr?.message || "Failed to provision Supabase Auth account" },
-        400,
+        { error: "This Supabase Auth account is already linked to a clinic staff profile." },
+        409,
         req,
       );
     }
 
-    const authUid = authCreated.user.id;
     const username = email.split("@")[0].replace(/[^a-z0-9._-]/gi, "_") + "_" + authUid.slice(0, 4);
 
     const { data: createdProfile, error: profErr } = await svc
@@ -242,8 +278,10 @@ serve(async (req: Request) => {
       .single();
 
     if (profErr || !createdProfile) {
-      // Roll back Auth user so no orphaned Auth identity exists
-      await svc.auth.admin.deleteUser(authUid);
+      if (action !== "link_existing") {
+        // Roll back newly created Auth user so no orphaned Auth identity exists
+        await svc.auth.admin.deleteUser(authUid);
+      }
       return jsonResponse({ error: profErr?.message || "Failed to create clinic user profile" }, 500, req);
     }
 

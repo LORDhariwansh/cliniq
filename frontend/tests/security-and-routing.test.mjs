@@ -118,4 +118,13 @@ test('edge functions preserve clinic tenant scoping and non-PHI Gemini rules', (
   const staffSrc = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'staff-admin', 'index.ts'), 'utf8');
   assert.ok(staffSrc.includes('DOCTOR_ASSIGNABLE_ROLES'), 'staff-admin must block Doctor -> Admin privilege escalation');
   assert.ok(staffSrc.includes('Cross-clinic user modification denied'), 'staff-admin must isolate clinics');
+  assert.ok(staffSrc.includes('link_existing'), 'staff-admin must support linking existing Auth users cleanly');
+
+  const bootstrapSql = fs.readFileSync(
+    path.join(repoDir, 'supabase', 'migrations', '202612160011_cliniq_initial_staff_bootstrap.sql'),
+    'utf8',
+  );
+  assert.ok(bootstrapSql.includes('pg_advisory_xact_lock'), 'bootstrap must prevent initial admin race condition');
+  assert.ok(bootstrapSql.includes('REVOKE ALL ON FUNCTION public.claim_initial_clinic_admin'), 'anon must never execute bootstrap');
+  assert.ok(bootstrapSql.includes('REVOKE ALL ON FUNCTION public.link_clinic_staff_profile'), 'anon must never execute staff linking');
 });
