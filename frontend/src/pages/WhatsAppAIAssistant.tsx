@@ -147,6 +147,8 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
   // Announcements & Connection Test
   const [announcementText, setAnnouncementText] = useState('');
   const [connTestResult, setConnTestResult] = useState<any>(null);
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
+  const [isTestingConn, setIsTestingConn] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
   // FAQ Modal
@@ -310,8 +312,31 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!config) return;
+    setIsSavingConfig(true);
     try {
-      const payload: any = { ...config };
+      const payload: any = {
+        ai_enabled: config.ai_enabled,
+        gemini_model: config.gemini_model,
+        system_instructions: config.system_instructions,
+        supported_languages: config.supported_languages,
+        temperature: config.temperature,
+        max_history_turns: config.max_history_turns,
+        auto_handover_on_unknown: config.auto_handover_on_unknown,
+        unknown_threshold: config.unknown_threshold,
+        require_otp_for_cancel_reschedule: config.require_otp_for_cancel_reschedule,
+        reminder_24h_enabled: config.reminder_24h_enabled,
+        reminder_2h_enabled: config.reminder_2h_enabled,
+        followup_reminder_enabled: config.followup_reminder_enabled,
+        advance_booking_days: config.advance_booking_days,
+        cancellation_cutoff_hours: config.cancellation_cutoff_hours,
+        whatsapp_enabled: config.whatsapp_enabled,
+        whatsapp_phone_number_id: config.whatsapp_phone_number_id,
+        whatsapp_business_account_id: config.whatsapp_business_account_id,
+        whatsapp_verify_token: config.whatsapp_verify_token,
+      };
+      const rotatedSecrets = Boolean(
+        geminiKeyInput.trim() || waTokenInput.trim() || waSecretInput.trim()
+      );
       if (geminiKeyInput.trim()) payload.gemini_api_key = geminiKeyInput.trim();
       if (waTokenInput.trim()) payload.whatsapp_access_token = waTokenInput.trim();
       if (waSecretInput.trim()) payload.whatsapp_app_secret = waSecretInput.trim();
@@ -324,19 +349,33 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
       setGeminiKeyInput('');
       setWaTokenInput('');
       setWaSecretInput('');
-      showToast('ok', 'Configuration saved securely on server');
+      showToast(
+        'ok',
+        rotatedSecrets
+          ? 'Encrypted secrets stored securely in server Vault. Existing write-only status updated.'
+          : 'Configuration updated cleanly. Previously saved server secrets preserved.'
+      );
     } catch (err: any) {
       showToast('err', err.message || 'Only Clinic Admin can update configuration');
+    } finally {
+      setIsSavingConfig(false);
     }
   };
 
   const handleTestConnection = async () => {
+    setIsTestingConn(true);
     try {
       const res = await apiRequest('/whatsapp-ai/config/test-connection', { method: 'POST' });
       setConnTestResult(res);
-      showToast('ok', 'Connection diagnostics completed');
+      if (res?.whatsapp?.status === 'CONNECTED') {
+        showToast('ok', res.whatsapp.message || 'Meta Cloud API connection verified');
+      } else {
+        showToast('err', res?.whatsapp?.message || 'Meta connection check reported an issue');
+      }
     } catch (err: any) {
       showToast('err', err.message || 'Connection test failed');
+    } finally {
+      setIsTestingConn(false);
     }
   };
 
@@ -949,21 +988,49 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
             <button
               type="button"
               onClick={handleTestConnection}
-              className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold flex items-center gap-1.5"
+              disabled={isTestingConn}
+              className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold flex items-center gap-1.5 disabled:opacity-50"
             >
-              <Radio className="w-4 h-4" />
-              <span>Test Cloud API Connection</span>
+              <Radio className={`w-4 h-4 ${isTestingConn ? 'animate-pulse' : ''}`} />
+              <span>{isTestingConn ? 'Verifying with Meta...' : 'Test Cloud API Connection'}</span>
             </button>
           </div>
 
           {connTestResult && (
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
+            <div className={`p-4 rounded-2xl border space-y-1.5 ${
+              connTestResult.whatsapp?.status === 'CONNECTED'
+                ? 'bg-emerald-50 border-emerald-200'
+                : 'bg-amber-50 border-amber-200'
+            }`}>
               <p className="font-bold text-[#20243A]">
-                Meta API Status: <span className="text-teal-700">{connTestResult.whatsapp?.status}</span> — {connTestResult.whatsapp?.message}
+                Meta API Status:{' '}
+                <span className={connTestResult.whatsapp?.status === 'CONNECTED' ? 'text-emerald-700' : 'text-amber-700'}>
+                  {connTestResult.whatsapp?.status}
+                </span>{' '}
+                — {connTestResult.whatsapp?.message}
               </p>
+              {connTestResult.whatsapp?.verified_name && (
+                <p className="text-slate-700">
+                  Verified Number: <strong>{connTestResult.whatsapp.display_phone_number}</strong> • Name:{' '}
+                  <strong>{connTestResult.whatsapp.verified_name}</strong>
+                  {connTestResult.whatsapp.quality_rating ? ` • Quality: ${connTestResult.whatsapp.quality_rating}` : ''}
+                </p>
+              )}
+              {Array.isArray(connTestResult.whatsapp?.permissions_granted) && (
+                <p className="text-slate-700">
+                  API Permissions:{' '}
+                  <strong>
+                    {connTestResult.whatsapp.permissions_granted.length > 0
+                      ? connTestResult.whatsapp.permissions_granted.join(', ')
+                      : 'None returned (or system-user scoped)'}
+                  </strong>
+                </p>
+              )}
               <p className="text-slate-600">
-                Gemini AI Model: <strong>{connTestResult.gemini?.model}</strong> (API Key Configured:{' '}
-                <strong>{connTestResult.gemini?.api_key_configured ? 'Yes' : 'No — Using Local Deterministic Fallback'}</strong>)
+                Webhook HMAC App Secret:{' '}
+                <strong>{connTestResult.whatsapp?.app_secret_configured ? 'Configured' : 'Not configured'}</strong> •{' '}
+                Gemini AI Model: <strong>{connTestResult.gemini?.model || config.gemini_model}</strong> (API Key:{' '}
+                <strong>{connTestResult.gemini?.api_key_configured ? 'Configured' : 'Not configured — Deterministic Fallback'}</strong>)
               </p>
             </div>
           )}
@@ -1059,27 +1126,55 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Meta Access Token ({config.whatsapp_access_token_configured ? 'Configured ✓' : 'Not Set'})
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-bold text-slate-700">Meta Access Token (Write-Only)</label>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    config.whatsapp_access_token_configured
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : 'bg-amber-100 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  {config.whatsapp_access_token_configured ? 'Configured' : 'Not configured'}
+                </span>
+              </div>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={waTokenInput}
                 onChange={(e) => setWaTokenInput(e.target.value)}
-                placeholder="Enter new access token to update (write-only)"
+                placeholder={
+                  config.whatsapp_access_token_configured
+                    ? '•••••••••••••••• (Configured — leave blank to keep existing)'
+                    : 'Enter Meta Access Token (stored encrypted server-side)'
+                }
                 className="w-full p-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl font-mono"
               />
             </div>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Meta App Secret for HMAC Signature ({config.whatsapp_app_secret_configured ? 'Configured ✓' : 'Required for Live Webhooks'})
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-bold text-slate-700">Meta App Secret for HMAC Signature (Write-Only)</label>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    config.whatsapp_app_secret_configured
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : 'bg-amber-100 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  {config.whatsapp_app_secret_configured ? 'Configured' : 'Not configured'}
+                </span>
+              </div>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={waSecretInput}
                 onChange={(e) => setWaSecretInput(e.target.value)}
-                placeholder="Enter App Secret to enforce X-Hub-Signature-256"
+                placeholder={
+                  config.whatsapp_app_secret_configured
+                    ? '•••••••••••••••• (Configured — leave blank to keep existing)'
+                    : 'Enter Meta App Secret (stored encrypted server-side)'
+                }
                 className="w-full p-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl font-mono"
               />
             </div>
@@ -1096,9 +1191,13 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
           </label>
 
           <div className="flex justify-end pt-3 border-t border-slate-100">
-            <button type="submit" className="px-6 py-2.5 rounded-xl bg-[#20243A] text-white font-bold flex items-center gap-1.5">
+            <button
+              type="submit"
+              disabled={isSavingConfig}
+              className="px-6 py-2.5 rounded-xl bg-[#20243A] text-white font-bold flex items-center gap-1.5 disabled:opacity-50"
+            >
               <Save className="w-4 h-4" />
-              <span>Save WhatsApp Configuration</span>
+              <span>{isSavingConfig ? 'Saving & Encrypting...' : 'Save WhatsApp Configuration'}</span>
             </button>
           </div>
         </form>
@@ -1140,14 +1239,28 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block font-bold text-slate-700 mb-1">
-                Gemini API Key ({config.gemini_api_key_configured ? 'Configured ✓' : 'Using Deterministic Offline Mode'})
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-bold text-slate-700">Gemini API Key (Write-Only)</label>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                    config.gemini_api_key_configured
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : 'bg-amber-100 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  {config.gemini_api_key_configured ? 'Configured' : 'Not configured'}
+                </span>
+              </div>
               <input
                 type="password"
+                autoComplete="new-password"
                 value={geminiKeyInput}
                 onChange={(e) => setGeminiKeyInput(e.target.value)}
-                placeholder="Enter GEMINI_API_KEY to update (write-only)"
+                placeholder={
+                  config.gemini_api_key_configured
+                    ? '•••••••••••••••• (Configured — leave blank to keep existing)'
+                    : 'Enter GEMINI_API_KEY (stored encrypted server-side)'
+                }
                 className="w-full p-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl font-mono"
               />
             </div>

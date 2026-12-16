@@ -128,3 +128,42 @@ test('edge functions preserve clinic tenant scoping and non-PHI Gemini rules', (
   assert.ok(bootstrapSql.includes('REVOKE ALL ON FUNCTION public.claim_initial_clinic_admin'), 'anon must never execute bootstrap');
   assert.ok(bootstrapSql.includes('REVOKE ALL ON FUNCTION public.link_clinic_staff_profile'), 'anon must never execute staff linking');
 });
+
+test('migration 0012 enforces Vault-encrypted WhatsApp/Gemini secret persistence and write-only reads', () => {
+  const vaultSql = fs.readFileSync(
+    path.join(repoDir, 'supabase', 'migrations', '202612160012_cliniq_vault_whatsapp_secrets.sql'),
+    'utf8',
+  );
+  assert.ok(vaultSql.includes('vault.create_secret') && vaultSql.includes('vault.update_secret'), '0012 must store secrets encrypted in Supabase Vault');
+  assert.ok(vaultSql.includes('GRANT EXECUTE ON FUNCTION public.get_clinic_vault_secrets(UUID) TO service_role'), 'Vault decryption must be restricted strictly to service_role');
+  assert.ok(vaultSql.includes('REVOKE ALL ON FUNCTION public.get_clinic_vault_secrets(UUID) FROM PUBLIC'), 'get_clinic_vault_secrets must block PUBLIC/anon/authenticated');
+  assert.ok(vaultSql.includes('get_whatsapp_ai_config_safe') && vaultSql.includes('update_whatsapp_ai_config_secure'), '0012 must expose safe config RPCs');
+  assert.ok(vaultSql.includes("public.has_role('ADMIN')"), 'Secret writes must require ADMIN role');
+  assert.ok(vaultSql.includes("NULLIF(trim(COALESCE(p_payload->>'whatsapp_access_token', '')), '')"), 'Empty/blank token input must resolve to NULL to preserve existing saved secret');
+  assert.ok(vaultSql.includes("NULLIF(trim(COALESCE(p_payload->>'whatsapp_app_secret', '')), '')"), 'Empty/blank App Secret input must resolve to NULL to preserve existing saved secret');
+  assert.ok(vaultSql.includes("COALESCE('vault:' || v_tok_id::TEXT, whatsapp_access_token_override)"), 'Leaving token empty must preserve existing vault marker');
+  assert.ok(vaultSql.includes('start_whatsapp_connection_test') && vaultSql.includes('poll_whatsapp_connection_test'), '0012 must implement server-side Meta Cloud API verification');
+
+  // Verify Edge Functions never read *_override directly as literal tokens
+  const fnNames = ['whatsapp-webhook', 'whatsapp-send', 'reminder-worker', 'ai-assistant'];
+  for (const fn of fnNames) {
+    const content = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', fn, 'index.ts'), 'utf8');
+    assert.equal(/_override/.test(content), false, `${fn} must decrypt via getClinicVaultSecrets rather than reading *_override markers`);
+    assert.ok(content.includes('getClinicVaultSecrets'), `${fn} must use getClinicVaultSecrets`);
+  }
+
+  // Verify frontend keeps secret fields write-only and reports Configured / Not configured status
+  const waUi = fs.readFileSync(path.join(frontendDir, 'src', 'pages', 'WhatsAppAIAssistant.tsx'), 'utf8');
+  assert.ok(waUi.includes('Configured') && waUi.includes('Not configured'), 'UI must display explicit Configured / Not configured status badges');
+  assert.ok(waUi.includes('Configured — leave blank to keep existing'), 'UI must explain write-only preservation behavior');
+  assert.ok(waUi.includes('type="password"'), 'Secret inputs must remain masked password fields');
+  assert.ok(waUi.includes('useState(\'\')'), 'Secret states must initialize empty');
+  assert.equal(/setWaTokenInput\((?!''|e\.target\.value)/.test(waUi), false, 'waTokenInput must never be hydrated from API/server state');
+  assert.equal(/setWaSecretInput\((?!''|e\.target\.value)/.test(waUi), false, 'waSecretInput must never be hydrated from API/server state');
+  assert.equal(/setGeminiKeyInput\((?!''|e\.target\.value)/.test(waUi), false, 'geminiKeyInput must never be hydrated from API/server state');
+
+  const routerSrc = fs.readFileSync(path.join(frontendDir, 'src', 'lib', 'supabaseRouter.ts'), 'utf8');
+  assert.ok(routerSrc.includes('get_whatsapp_ai_config_safe'), 'GET config must call safe RPC');
+  assert.ok(routerSrc.includes('update_whatsapp_ai_config_secure'), 'PUT config must call encrypted Vault RPC');
+  assert.ok(routerSrc.includes('start_whatsapp_connection_test'), 'Connection test must run server-side Meta Graph check');
+});

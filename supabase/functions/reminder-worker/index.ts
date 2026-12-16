@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import {
   authenticateStaffCaller,
   createServiceClient,
+  getClinicVaultSecrets,
   getCorsHeaders,
   jsonResponse,
   normalizeE164,
@@ -129,19 +130,22 @@ serve(async (req: Request) => {
       continue;
     }
 
-    const { data: config } = await svc
-      .from("whatsapp_ai_configs")
-      .select("whatsapp_phone_number_id, whatsapp_access_token_override")
-      .eq("clinic_id", job.clinic_id)
-      .eq("is_deleted", false)
-      .limit(1)
-      .maybeSingle();
+    const [{ data: config }, vaultSecrets] = await Promise.all([
+      svc
+        .from("whatsapp_ai_configs")
+        .select("whatsapp_phone_number_id")
+        .eq("clinic_id", job.clinic_id)
+        .eq("is_deleted", false)
+        .limit(1)
+        .maybeSingle(),
+      getClinicVaultSecrets(svc, String(job.clinic_id)),
+    ]);
 
     const phoneId = String(
-      Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || config?.whatsapp_phone_number_id || "",
+      config?.whatsapp_phone_number_id || Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "",
     ).trim();
     const token = String(
-      Deno.env.get("WHATSAPP_ACCESS_TOKEN") || config?.whatsapp_access_token_override || "",
+      vaultSecrets.whatsapp_access_token || Deno.env.get("WHATSAPP_ACCESS_TOKEN") || "",
     ).trim();
 
     if (!phoneId || !token) {

@@ -1200,29 +1200,17 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
   }
 
   if (path === '/whatsapp-ai/config' && method === 'GET') {
-    const ctx = await getMyContext();
-    const { data, error } = await client
-      .from('whatsapp_ai_configs')
-      .select(
-        'id, clinic_id, ai_enabled, gemini_model, system_instructions, supported_languages, temperature, max_history_turns, auto_handover_on_unknown, unknown_threshold, require_otp_for_cancel_reschedule, reminder_24h_enabled, reminder_2h_enabled, followup_reminder_enabled, advance_booking_days, cancellation_cutoff_hours, whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id, whatsapp_verify_token'
-      )
-      .eq('clinic_id', ctx.clinicId)
-      .eq('is_deleted', false)
-      .single();
+    const { data, error } = await client.rpc('get_whatsapp_ai_config_safe');
     if (error) throw new Error(error.message);
     return {
       ...data,
-      gemini_api_key_configured: false,
-      whatsapp_access_token_configured: Boolean(data.whatsapp_phone_number_id && data.whatsapp_enabled),
-      whatsapp_app_secret_configured: Boolean(data.whatsapp_verify_token),
-      has_gemini_key: false,
-      has_whatsapp_token: Boolean(data.whatsapp_phone_number_id),
-      has_app_secret: Boolean(data.whatsapp_verify_token),
+      has_gemini_key: Boolean(data?.gemini_api_key_configured),
+      has_whatsapp_token: Boolean(data?.whatsapp_access_token_configured),
+      has_app_secret: Boolean(data?.whatsapp_app_secret_configured),
     };
   }
 
   if (path === '/whatsapp-ai/config' && method === 'PUT') {
-    const ctx = await getMyContext();
     const updatePayload: Record<string, any> = {
       ai_enabled: bodyObj.ai_enabled,
       gemini_model: bodyObj.gemini_model,
@@ -1243,21 +1231,53 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       whatsapp_business_account_id: bodyObj.whatsapp_business_account_id,
       whatsapp_verify_token: bodyObj.whatsapp_verify_token,
     };
+    if (typeof bodyObj.whatsapp_access_token === 'string' && bodyObj.whatsapp_access_token.trim().length > 0) {
+      updatePayload.whatsapp_access_token = bodyObj.whatsapp_access_token.trim();
+    }
+    if (typeof bodyObj.whatsapp_app_secret === 'string' && bodyObj.whatsapp_app_secret.trim().length > 0) {
+      updatePayload.whatsapp_app_secret = bodyObj.whatsapp_app_secret.trim();
+    }
+    if (typeof bodyObj.gemini_api_key === 'string' && bodyObj.gemini_api_key.trim().length > 0) {
+      updatePayload.gemini_api_key = bodyObj.gemini_api_key.trim();
+    }
     Object.keys(updatePayload).forEach((k) => updatePayload[k] === undefined && delete updatePayload[k]);
-    const { data, error } = await client
-      .from('whatsapp_ai_configs')
-      .update(updatePayload)
-      .eq('clinic_id', ctx.clinicId)
-      .select(
-        'id, clinic_id, ai_enabled, gemini_model, system_instructions, supported_languages, temperature, max_history_turns, auto_handover_on_unknown, unknown_threshold, require_otp_for_cancel_reschedule, reminder_24h_enabled, reminder_2h_enabled, followup_reminder_enabled, advance_booking_days, cancellation_cutoff_hours, whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id, whatsapp_verify_token'
-      )
-      .single();
+
+    const { data, error } = await client.rpc('update_whatsapp_ai_config_secure', {
+      p_payload: updatePayload,
+    });
     if (error) throw new Error(error.message);
-    return data;
+    return {
+      ...data,
+      has_gemini_key: Boolean(data?.gemini_api_key_configured),
+      has_whatsapp_token: Boolean(data?.whatsapp_access_token_configured),
+      has_app_secret: Boolean(data?.whatsapp_app_secret_configured),
+    };
   }
 
   if (path === '/whatsapp-ai/config/test-connection' && method === 'POST') {
-    return await invokeEdgeFunction('whatsapp-send', { action: 'test_connection' });
+    const { data: started, error: startErr } = await client.rpc('start_whatsapp_connection_test');
+    if (startErr) {
+      return await invokeEdgeFunction('whatsapp-send', { action: 'test_connection' });
+    }
+    if (!started?.pending || !started?.test_run_id) {
+      return started;
+    }
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await new Promise((r) => setTimeout(r, 600));
+      const { data: polled, error: pollErr } = await client.rpc('poll_whatsapp_connection_test', {
+        p_test_run_id: started.test_run_id,
+      });
+      if (pollErr) throw new Error(pollErr.message);
+      if (polled && !polled.pending) {
+        return polled;
+      }
+    }
+    return {
+      whatsapp: {
+        status: 'ERROR',
+        message: 'Timed out waiting for Meta Cloud API response.',
+      },
+    };
   }
 
   if (path === '/whatsapp-ai/faqs' && method === 'GET') {

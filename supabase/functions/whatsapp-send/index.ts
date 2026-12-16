@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import {
   authenticateStaffCaller,
   createServiceClient,
+  getClinicVaultSecrets,
   getCorsHeaders,
   jsonResponse,
   normalizeE164,
@@ -100,21 +101,29 @@ serve(async (req: Request) => {
 
   const action = String(body?.action ?? "direct");
 
-  const { data: config } = await svc
-    .from("whatsapp_ai_configs")
-    .select("whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id, whatsapp_access_token_override, gemini_model")
-    .eq("clinic_id", clinicId)
-    .eq("is_deleted", false)
-    .limit(1)
-    .maybeSingle();
+  const [{ data: config }, vaultSecrets] = await Promise.all([
+    svc
+      .from("whatsapp_ai_configs")
+      .select("whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id, gemini_model")
+      .eq("clinic_id", clinicId)
+      .eq("is_deleted", false)
+      .limit(1)
+      .maybeSingle(),
+    getClinicVaultSecrets(svc, clinicId),
+  ]);
 
   const phoneNumberId = String(
-    Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || config?.whatsapp_phone_number_id || "",
+    config?.whatsapp_phone_number_id || Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "",
   ).trim();
   const accessToken = String(
-    Deno.env.get("WHATSAPP_ACCESS_TOKEN") || config?.whatsapp_access_token_override || "",
+    vaultSecrets.whatsapp_access_token || Deno.env.get("WHATSAPP_ACCESS_TOKEN") || "",
   ).trim();
-  const hasGemini = Boolean((Deno.env.get("GEMINI_API_KEY") ?? "").trim());
+  const appSecretConfigured = Boolean(
+    vaultSecrets.whatsapp_app_secret || (Deno.env.get("WHATSAPP_APP_SECRET") ?? "").trim(),
+  );
+  const hasGemini = Boolean(
+    vaultSecrets.gemini_api_key || (Deno.env.get("GEMINI_API_KEY") ?? "").trim(),
+  );
 
   // Connection diagnostics (never returns raw secrets)
   if (action === "test_connection") {
@@ -125,7 +134,11 @@ serve(async (req: Request) => {
             status: "NOT_CONFIGURED",
             phone_number_id_present: Boolean(phoneNumberId),
             token_present: Boolean(accessToken),
-            message: "Configure WHATSAPP_PHONE_NUMBER_ID and WHATSAPP_ACCESS_TOKEN in Supabase Edge Function secrets.",
+            app_secret_configured: appSecretConfigured,
+            hmac_ready: appSecretConfigured,
+            message: !phoneNumberId
+              ? "Configure WhatsApp Phone Number ID in WhatsApp Config."
+              : "Configure WHATSAPP_ACCESS_TOKEN in WhatsApp Config (stored encrypted in Supabase Vault) or Edge Function secrets.",
           },
           gemini: {
             model: config?.gemini_model ?? "gemini-2.5-flash",
@@ -138,11 +151,26 @@ serve(async (req: Request) => {
     }
 
     try {
-      const resp = await fetch(
-        `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating`,
-        { headers: { Authorization: `Bearer ${accessToken}` } },
-      );
+      const [resp, permResp] = await Promise.all([
+        fetch(
+          `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        ),
+        fetch(
+          `https://graph.facebook.com/${META_GRAPH_VERSION}/me/permissions`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        ).catch(() => null),
+      ]);
       const meta = await resp.json().catch(() => ({}));
+      const permData = permResp ? await permResp.json().catch(() => ({})) : {};
+      const grantedPermissions = Array.isArray(permData?.data)
+        ? permData.data
+            .filter((p: any) => p?.status === "granted" && typeof p?.permission === "string")
+            .map((p: any) => String(p.permission))
+        : [];
+      const rawErr = String(meta?.error?.message || `Meta Graph API returned HTTP ${resp.status}`);
+      const safeErr = rawErr.replace(/EAAP[A-Za-z0-9]+/g, "[REDACTED_TOKEN]");
+
       return jsonResponse(
         {
           whatsapp: {
@@ -150,9 +178,15 @@ serve(async (req: Request) => {
             display_phone_number: meta?.display_phone_number ?? null,
             verified_name: meta?.verified_name ?? null,
             quality_rating: meta?.quality_rating ?? null,
+            phone_number_id_present: Boolean(phoneNumberId),
+            token_present: Boolean(accessToken),
+            app_secret_configured: appSecretConfigured,
+            hmac_ready: appSecretConfigured,
+            permissions_granted: grantedPermissions,
+            http_status: resp.status,
             message: resp.ok
-              ? `Verified Meta Business number ${meta?.display_phone_number ?? phoneNumberId}`
-              : meta?.error?.message || `Meta Graph API returned HTTP ${resp.status}`,
+              ? `Verified Meta Business number ${meta?.display_phone_number ?? phoneNumberId}${appSecretConfigured ? "" : " (Warning: App Secret not configured for webhook HMAC)"}`
+              : safeErr,
           },
           gemini: {
             model: config?.gemini_model ?? "gemini-2.5-flash",
@@ -165,7 +199,17 @@ serve(async (req: Request) => {
     } catch (err: any) {
       return jsonResponse(
         {
-          whatsapp: { status: "ERROR", message: err?.message || "Connection error reaching Meta Graph API" },
+          whatsapp: {
+            status: "ERROR",
+            phone_number_id_present: Boolean(phoneNumberId),
+            token_present: Boolean(accessToken),
+            app_secret_configured: appSecretConfigured,
+            hmac_ready: appSecretConfigured,
+            message: String(err?.message || "Connection error reaching Meta Graph API").replace(
+              /EAAP[A-Za-z0-9]+/g,
+              "[REDACTED_TOKEN]",
+            ),
+          },
           gemini: { model: config?.gemini_model ?? "gemini-2.5-flash", api_key_configured: hasGemini },
         },
         200,

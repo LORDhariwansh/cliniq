@@ -203,3 +203,32 @@ export async function authenticateStaffCaller(
     isSuperuser: Boolean(profile.is_superuser),
   };
 }
+
+export interface ClinicVaultSecrets {
+  whatsapp_access_token: string;
+  whatsapp_app_secret: string;
+  gemini_api_key: string;
+}
+
+/**
+ * Fetches decrypted server-side secrets from Supabase Vault for a single clinic.
+ * Only callable by trusted server contexts using the service-role Supabase client.
+ * Never returns or logs raw secrets back to the browser.
+ */
+export async function getClinicVaultSecrets(
+  svc: SupabaseClient,
+  clinicId: string,
+): Promise<ClinicVaultSecrets> {
+  if (!clinicId) {
+    return { whatsapp_access_token: "", whatsapp_app_secret: "", gemini_api_key: "" };
+  }
+  const { data, error } = await svc.rpc("get_clinic_vault_secrets", { p_clinic_id: clinicId });
+  if (error || !data) {
+    return { whatsapp_access_token: "", whatsapp_app_secret: "", gemini_api_key: "" };
+  }
+  return {
+    whatsapp_access_token: String((data as any).whatsapp_access_token ?? "").trim(),
+    whatsapp_app_secret: String((data as any).whatsapp_app_secret ?? "").trim(),
+    gemini_api_key: String((data as any).gemini_api_key ?? "").trim(),
+  };
+}

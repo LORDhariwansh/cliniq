@@ -1,6 +1,8 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import {
+  type ClinicVaultSecrets,
   createServiceClient,
+  getClinicVaultSecrets,
   getCorsHeaders,
   jsonResponse,
   normalizeE164,
@@ -37,6 +39,9 @@ function extractInboundText(msg: any): string {
   return `[${String(msg?.type ?? "message")}]`;
 }
 
+const SAFE_WA_CONFIG_COLUMNS =
+  "id, clinic_id, whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id, whatsapp_verify_token, ai_enabled, gemini_model, system_instructions, temperature, auto_create_patient_on_booking, max_ai_turns_before_handover";
+
 async function resolveClinicConfigByWebhookMetadata(
   svc: ReturnType<typeof createServiceClient>,
   phoneNumberId?: string,
@@ -45,7 +50,7 @@ async function resolveClinicConfigByWebhookMetadata(
   if (phoneNumberId) {
     const { data } = await svc
       .from("whatsapp_ai_configs")
-      .select("*")
+      .select(SAFE_WA_CONFIG_COLUMNS)
       .eq("whatsapp_phone_number_id", phoneNumberId)
       .eq("is_deleted", false)
       .limit(1)
@@ -55,7 +60,7 @@ async function resolveClinicConfigByWebhookMetadata(
   if (wabaId) {
     const { data } = await svc
       .from("whatsapp_ai_configs")
-      .select("*")
+      .select(SAFE_WA_CONFIG_COLUMNS)
       .eq("whatsapp_business_account_id", wabaId)
       .eq("is_deleted", false)
       .limit(1)
@@ -65,7 +70,7 @@ async function resolveClinicConfigByWebhookMetadata(
   // Only fall back when the project hosts a single clinic configuration cleanly
   const { data: rows } = await svc
     .from("whatsapp_ai_configs")
-    .select("*")
+    .select(SAFE_WA_CONFIG_COLUMNS)
     .eq("is_deleted", false)
     .limit(2);
   if (rows && rows.length === 1) {
@@ -79,6 +84,7 @@ async function generateDeterministicOrGeminiReply(
   clinicId: string,
   config: any,
   userText: string,
+  vaultGeminiKey = "",
 ): Promise<{ reply: string; intent: string; handover: boolean }> {
   const [{ data: clinic }, { data: settings }, { data: doctors }, { data: faqs }] = await Promise.all([
     svc.from("clinics").select("name, phone, address, city, state").eq("id", clinicId).maybeSingle(),
@@ -134,7 +140,7 @@ async function generateDeterministicOrGeminiReply(
     fee: d.consultation_fee,
   }));
 
-  const geminiKey = (Deno.env.get("GEMINI_API_KEY") ?? config?.gemini_api_key_override ?? "").trim();
+  const geminiKey = (vaultGeminiKey || Deno.env.get("GEMINI_API_KEY") || "").trim();
   if (geminiKey && config?.ai_enabled !== false) {
     try {
       const model = config?.gemini_model || "gemini-2.5-flash";
@@ -314,28 +320,6 @@ serve(async (req: Request) => {
     return jsonResponse({ error: rawBuf.byteLength === 0 ? "Empty payload" : "Payload too large" }, rawBuf.byteLength === 0 ? 400 : 413, req);
   }
 
-  // 3. Verify Meta HMAC-SHA256 signature (or Central Cliniq Router secret when proxied centrally)
-  const routerSecret = (Deno.env.get("CLINIQ_ROUTER_SECRET") ?? "").trim();
-  const providedRouterSecret = req.headers.get("x-cliniq-router-secret") ?? "";
-  const isTrustedCentralRouter = Boolean(
-    routerSecret && providedRouterSecret && timingSafeEqualStr(providedRouterSecret, routerSecret),
-  );
-
-  const appSecret = (Deno.env.get("WHATSAPP_APP_SECRET") ?? "").trim();
-  const sigHeader = req.headers.get("x-hub-signature-256");
-
-  if (!isTrustedCentralRouter) {
-    if (!appSecret) {
-      console.error("[whatsapp-webhook] Rejected webhook because WHATSAPP_APP_SECRET is not configured");
-      return jsonResponse({ error: "Webhook signature verification secret not configured" }, 503, req);
-    }
-    const validSig = await verifyMetaHmacSha256(rawBuf, sigHeader, appSecret);
-    if (!validSig) {
-      console.warn("[whatsapp-webhook] Rejected forged/invalid X-Hub-Signature-256");
-      return jsonResponse({ error: "Invalid webhook signature" }, 401, req);
-    }
-  }
-
   let body: any;
   try {
     body = JSON.parse(new TextDecoder().decode(rawBuf));
@@ -343,15 +327,19 @@ serve(async (req: Request) => {
     return jsonResponse({ error: "Invalid JSON payload" }, 400, req);
   }
 
+  // 3. Resolve target clinic configs (read-only) & fetch decrypted Vault HMAC secrets
   const entries = Array.isArray(body?.entry) ? body.entry : [];
-  let processedMessages = 0;
-  let processedStatuses = 0;
-  let duplicatesSkipped = 0;
+  const resolvedItems: Array<{
+    value: any;
+    phoneNumberId?: string;
+    config: any;
+    vault: ClinicVaultSecrets;
+  }> = [];
+  const vaultCache = new Map<string, ClinicVaultSecrets>();
 
   for (const entry of entries) {
     const wabaId = entry?.id ? String(entry.id) : undefined;
     const changes = Array.isArray(entry?.changes) ? entry.changes : [];
-
     for (const change of changes) {
       const value = change?.value ?? {};
       const phoneNumberId = value?.metadata?.phone_number_id
@@ -363,6 +351,60 @@ serve(async (req: Request) => {
         console.warn("[whatsapp-webhook] Unknown clinic metadata; skipped event");
         continue;
       }
+      const cid = String(config.clinic_id);
+      let vault = vaultCache.get(cid);
+      if (!vault) {
+        vault = await getClinicVaultSecrets(svc, cid);
+        vaultCache.set(cid, vault);
+      }
+      resolvedItems.push({ value, phoneNumberId, config, vault });
+    }
+  }
+
+  // 4. Strictly verify Meta X-Hub-Signature-256 against clinic Vault App Secret (or env fallback)
+  const routerSecret = (Deno.env.get("CLINIQ_ROUTER_SECRET") ?? "").trim();
+  const providedRouterSecret = req.headers.get("x-cliniq-router-secret") ?? "";
+  const isTrustedCentralRouter = Boolean(
+    routerSecret && providedRouterSecret && timingSafeEqualStr(providedRouterSecret, routerSecret),
+  );
+
+  const envAppSecret = (Deno.env.get("WHATSAPP_APP_SECRET") ?? "").trim();
+  const sigHeader = req.headers.get("x-hub-signature-256");
+
+  if (!isTrustedCentralRouter) {
+    const secretsToVerify = Array.from(vaultCache.values()).map((v) => v.whatsapp_app_secret || envAppSecret);
+    if (secretsToVerify.length === 0) {
+      if (!envAppSecret) {
+        console.error("[whatsapp-webhook] Rejected webhook because WHATSAPP_APP_SECRET is not configured");
+        return jsonResponse({ error: "Webhook signature verification secret not configured" }, 503, req);
+      }
+      const ok = await verifyMetaHmacSha256(rawBuf, sigHeader, envAppSecret);
+      if (!ok) {
+        console.warn("[whatsapp-webhook] Rejected forged/invalid X-Hub-Signature-256");
+        return jsonResponse({ error: "Invalid webhook signature" }, 401, req);
+      }
+    } else {
+      for (const secret of secretsToVerify) {
+        if (!secret) {
+          console.error("[whatsapp-webhook] Rejected webhook because WHATSAPP_APP_SECRET is not configured for matched clinic");
+          return jsonResponse({ error: "Webhook signature verification secret not configured" }, 503, req);
+        }
+        const ok = await verifyMetaHmacSha256(rawBuf, sigHeader, secret);
+        if (!ok) {
+          console.warn("[whatsapp-webhook] Rejected forged/invalid X-Hub-Signature-256");
+          return jsonResponse({ error: "Invalid webhook signature" }, 401, req);
+        }
+      }
+    }
+  }
+
+  let processedMessages = 0;
+  let processedStatuses = 0;
+  let duplicatesSkipped = 0;
+
+  for (const item of resolvedItems) {
+    const { value, phoneNumberId, config, vault } = item;
+    if (true) {
       const clinicId = String(config.clinic_id);
 
       // Delivery / Read Status Updates
@@ -566,7 +608,7 @@ serve(async (req: Request) => {
         processedMessages++;
 
         const activeAccessToken = (
-          Deno.env.get("WHATSAPP_ACCESS_TOKEN") ?? config.whatsapp_access_token_override ?? ""
+          vault.whatsapp_access_token || Deno.env.get("WHATSAPP_ACCESS_TOKEN") || ""
         ).trim();
         const activePhoneId = String(
           phoneNumberId || Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || config.whatsapp_phone_number_id || "",
@@ -601,7 +643,13 @@ serve(async (req: Request) => {
         }
 
         if (conv.ai_enabled && config.ai_enabled !== false && contact.consent_status !== "OPTED_OUT") {
-          const outcome = await generateDeterministicOrGeminiReply(svc, clinicId, config, textBody);
+          const outcome = await generateDeterministicOrGeminiReply(
+            svc,
+            clinicId,
+            config,
+            textBody,
+            vault.gemini_api_key,
+          );
           if (outcome.handover) {
             await svc
               .from("whatsapp_conversations")

@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import {
   authenticateStaffCaller,
   createServiceClient,
+  getClinicVaultSecrets,
   getCorsHeaders,
   jsonResponse,
   redactPiiText,
@@ -130,7 +131,7 @@ serve(async (req: Request) => {
         .limit(25),
       svc
         .from("whatsapp_ai_configs")
-        .select("ai_enabled, gemini_model, system_instructions, temperature, gemini_api_key_override")
+        .select("ai_enabled, gemini_model, system_instructions, temperature")
         .eq("clinic_id", auth.clinicId)
         .eq("is_deleted", false)
         .limit(1)
@@ -192,7 +193,8 @@ serve(async (req: Request) => {
 
   // Strip any accidental phone numbers or email addresses before forwarding prompt to Gemini
   const sanitizedPrompt = redactPiiText(userMessage).slice(0, 800);
-  const geminiKey = (Deno.env.get("GEMINI_API_KEY") ?? config?.gemini_api_key_override ?? "").trim();
+  const vaultSecrets = await getClinicVaultSecrets(svc, auth.clinicId);
+  const geminiKey = (vaultSecrets.gemini_api_key || Deno.env.get("GEMINI_API_KEY") || "").trim();
 
   if (!geminiKey) {
     const det = buildDeterministicFaqReply(userMessage, clinic, settings, doctors ?? [], faqs ?? []);
