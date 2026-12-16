@@ -11,8 +11,11 @@ import {
   CheckCircle2,
   AlertCircle,
   Sparkles,
+  Users,
+  KeyRound,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { isSupabaseConfigured, supabase, getFunctionUrl } from '../lib/supabase';
 import { ClinicInfo, ClinicSettings } from '../types';
 
 interface DoctorData {
@@ -36,7 +39,7 @@ interface RoomData {
 }
 
 export const SettingsPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'profile' | 'fees' | 'hours' | 'docs' | 'doctors' | 'rooms'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'fees' | 'hours' | 'docs' | 'doctors' | 'rooms' | 'staff'>('profile');
   const [clinic, setClinic] = useState<ClinicInfo | null>(null);
   const [settings, setSettings] = useState<ClinicSettings | null>(null);
   const [doctors, setDoctors] = useState<DoctorData[]>([]);
@@ -65,6 +68,80 @@ export const SettingsPage: React.FC = () => {
     name: '',
     room_type: 'Consultation',
   });
+
+  // Staff Accounts & Password Management (Supabase Auth)
+  const [staffList, setStaffList] = useState<any[]>([]);
+  const [newStaff, setNewStaff] = useState({ full_name: '', email: '', password: '', role: 'RECEPTIONIST', phone: '' });
+  const [newPassword, setNewPassword] = useState('');
+  const [isStaffBusy, setIsStaffBusy] = useState(false);
+
+  const loadStaff = async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const jwt = sessionData?.session?.access_token;
+      if (!jwt) return;
+      const resp = await fetch(getFunctionUrl('staff-admin'), {
+        headers: { Authorization: `Bearer ${jwt}` },
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        setStaffList(Array.isArray(json.staff) ? json.staff : []);
+      }
+    } catch {
+      // Edge function might not be deployed yet
+    }
+  };
+
+  const handleCreateStaffAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    setIsStaffBusy(true);
+    setError(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const jwt = sessionData?.session?.access_token;
+      if (!jwt) throw new Error('Active session required');
+      const resp = await fetch(getFunctionUrl('staff-admin'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${jwt}`,
+        },
+        body: JSON.stringify({ action: 'create_staff', ...newStaff }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.error || 'Deploy staff-admin Edge Function to provision accounts remotely.');
+      setSaveSuccess(`Created ${newStaff.role} login for ${newStaff.email}`);
+      setNewStaff({ full_name: '', email: '', password: '', role: 'RECEPTIONIST', phone: '' });
+      await loadStaff();
+    } catch (err: any) {
+      setError(err?.message || 'Unable to create staff login');
+    } finally {
+      setIsStaffBusy(false);
+    }
+  };
+
+  const handleChangeOwnPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase || newPassword.length < 8) {
+      setError('Password must be at least 8 characters long.');
+      return;
+    }
+    setIsStaffBusy(true);
+    setError(null);
+    try {
+      const { error: upErr } = await supabase.auth.updateUser({ password: newPassword });
+      if (upErr) throw new Error(upErr.message);
+      setNewPassword('');
+      setSaveSuccess('Your password has been updated cleanly in Supabase Auth.');
+      setTimeout(() => setSaveSuccess(null), 4000);
+    } catch (err: any) {
+      setError(err?.message || 'Failed updating password');
+    } finally {
+      setIsStaffBusy(false);
+    }
+  };
 
   const loadData = async () => {
     setIsLoading(true);
@@ -308,6 +385,21 @@ export const SettingsPage: React.FC = () => {
         >
           <DoorClosed className="w-4 h-4" />
           <span>Rooms ({rooms.length})</span>
+        </button>
+
+        <button
+          onClick={() => {
+            setActiveTab('staff');
+            loadStaff();
+          }}
+          className={`flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl transition-all ${
+            activeTab === 'staff'
+              ? 'bg-[#20243A] text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-[#E8ECF4]'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Staff &amp; Passwords</span>
         </button>
       </div>
 
@@ -913,6 +1005,124 @@ export const SettingsPage: React.FC = () => {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Tab 7: Staff Accounts & Password Security */}
+      {activeTab === 'staff' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-teal-600" />
+              <h3 className="text-sm font-bold text-slate-900">Change My Login Password</h3>
+            </div>
+            <form onSubmit={handleChangeOwnPassword} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">New Password (min 8 chars)</label>
+                <input
+                  type="password"
+                  minLength={8}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Enter strong new password"
+                  className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isStaffBusy}
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-bold text-xs"
+              >
+                {isStaffBusy ? 'Updating...' : 'Update Password'}
+              </button>
+            </form>
+
+            {staffList.length > 0 && (
+              <div className="pt-4 border-t border-slate-100 space-y-2">
+                <h4 className="text-xs font-bold text-slate-700">Active Clinic Accounts</h4>
+                {staffList.map((s: any) => (
+                  <div key={s.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between text-xs">
+                    <div>
+                      <p className="font-bold text-slate-800">{s.full_name}</p>
+                      <p className="text-slate-500">{s.email}</p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 font-bold text-[10px]">
+                      {(s.user_roles || []).map((ur: any) => ur?.roles?.name).filter(Boolean).join(', ') || 'STAFF'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm space-y-4">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-blue-600" />
+              <h3 className="text-sm font-bold text-slate-900">Provision Receptionist / Doctor Login</h3>
+            </div>
+            <p className="text-xs text-slate-500">
+              Creates an isolated role-bound login via the <code className="font-mono">staff-admin</code> Supabase Edge Function.
+            </p>
+            <form onSubmit={handleCreateStaffAccount} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={newStaff.full_name}
+                  onChange={(e) => setNewStaff({ ...newStaff, full_name: e.target.value })}
+                  placeholder="e.g. Priya Sharma"
+                  className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Staff Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={newStaff.email}
+                    onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })}
+                    placeholder="reception2@cliniq.local"
+                    className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Portal Role *</label>
+                  <select
+                    value={newStaff.role}
+                    onChange={(e) => setNewStaff({ ...newStaff, role: e.target.value })}
+                    className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                  >
+                    <option value="RECEPTIONIST">Receptionist (Front Desk)</option>
+                    <option value="DOCTOR">Consulting Doctor</option>
+                    <option value="PHARMACIST">Pharmacist</option>
+                    <option value="ADMIN">Clinic Administrator</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Initial Password (min 8 chars) *</label>
+                <input
+                  type="password"
+                  minLength={8}
+                  required
+                  value={newStaff.password}
+                  onChange={(e) => setNewStaff({ ...newStaff, password: e.target.value })}
+                  placeholder="Temporary password"
+                  className="w-full text-sm bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isStaffBusy}
+                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs shadow-xs"
+              >
+                {isStaffBusy ? 'Creating Account...' : 'Create Staff Account'}
+              </button>
+            </form>
+          </div>
         </div>
       )}
     </div>

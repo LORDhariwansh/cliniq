@@ -50,7 +50,12 @@ export const QueuePage: React.FC = () => {
   useEffect(() => {
     fetchQueue();
     const interval = setInterval(fetchQueue, 6000); // 6s live queue refresh
-    return () => clearInterval(interval);
+    const handleSync = () => fetchQueue();
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('cliniq:realtime-sync', handleSync);
+    };
   }, []);
 
   const handleStatusChange = async (appointmentId: string, newStatus: string, token: number, patientName: string) => {

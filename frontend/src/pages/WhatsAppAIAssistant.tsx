@@ -28,6 +28,7 @@ import {
   Copy,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { getFunctionUrl } from '../lib/supabase';
 import { ClinicInfo, ClinicSettings } from '../types';
 
 type SubTab = 'overview' | 'inbox' | 'whatsapp-config' | 'ai-config' | 'appointment-config' | 'faqs';
@@ -208,6 +209,14 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
 
   useEffect(() => {
     loadAll();
+    const handleSync = (e: Event) => {
+      const tbl = (e as CustomEvent)?.detail?.table;
+      if (!tbl || tbl === '*' || tbl === 'whatsapp_conversations' || tbl === 'whatsapp_messages') {
+        loadAll();
+      }
+    };
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    return () => window.removeEventListener('cliniq:realtime-sync', handleSync);
   }, [statusFilter]);
 
   useEffect(() => {
@@ -442,7 +451,7 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
     }
   };
 
-  const webhookUrl = `${window.location.origin.replace(':5173', ':8000')}/api/v1/whatsapp-ai/webhook`;
+  const webhookUrl = getFunctionUrl('whatsapp-webhook');
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 pb-10">
@@ -959,9 +968,46 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
             </div>
           )}
 
+          <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-blue-950">Central Meta Webhook Router &amp; Embedded Signup</p>
+                <p className="text-slate-600">
+                  Route all clinics through your central Meta Partner webhook endpoint, or point Meta directly to this clinic&apos;s Supabase Edge Function URL below.
+                </p>
+              </div>
+              <a
+                href="/api/meta-embedded-signup"
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold"
+              >
+                Check Embedded Signup Status
+              </a>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                readOnly
+                value={`${typeof window !== 'undefined' ? window.location.origin : ''}/api/meta-webhook`}
+                className="flex-1 p-2 bg-white border border-blue-200 rounded-xl font-mono text-slate-700"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(`${window.location.origin}/api/meta-webhook`);
+                  showToast('ok', 'Central Meta Webhook Router URL copied');
+                }}
+                className="px-3 bg-white hover:bg-blue-100 border border-blue-200 rounded-xl font-bold text-blue-800"
+              >
+                <Copy className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Webhook Callback URL (HTTPS)</label>
+              <label className="block font-bold text-slate-700 mb-1">Clinic Edge Webhook Callback URL (HTTPS)</label>
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -1087,10 +1133,9 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
                 onChange={(e) => setConfig({ ...config, gemini_model: e.target.value })}
                 className="w-full p-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl font-bold"
               >
-                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Recommended Fast Balanced)</option>
-                <option value="gemini-4-argon">gemini-4-argon (Efficient Production)</option>
-                <option value="gemini-4-neon">gemini-4-neon (Frontier Intelligence)</option>
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ultra Low Latency)</option>
+                <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended Fast Production)</option>
+                <option value="gemini-2.5-pro">gemini-2.5-pro (High Accuracy Multilingual)</option>
+                <option value="gemini-2.0-flash">gemini-2.0-flash (Fallback Efficient)</option>
               </select>
             </div>
 

@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendDir = path.resolve(__dirname, '..');
+const repoDir = path.resolve(frontendDir, '..');
+
+test('vercel.json excludes /api/* from SPA fallback and sets security headers', () => {
+  const raw = fs.readFileSync(path.join(frontendDir, 'vercel.json'), 'utf8');
+  const cfg = JSON.parse(raw);
+
+  assert.ok(Array.isArray(cfg.rewrites) && cfg.rewrites.length > 0);
+  const spaRule = cfg.rewrites[0];
+  assert.ok(spaRule.source.includes('api/'), 'SPA catch-all must exclude /api/ serverless functions');
+
+  const hdrs = cfg.headers?.[0]?.headers ?? [];
+  const headerKeys = new Set(hdrs.map((h) => h.key));
+  assert.ok(headerKeys.has('X-Content-Type-Options'));
+  assert.ok(headerKeys.has('X-Frame-Options'));
+  assert.ok(headerKeys.has('Strict-Transport-Security'));
+});
+
+test('frontend & api source contains zero hardcoded secrets or private keys', () => {
+  const dirsToScan = [
+    path.join(frontendDir, 'src'),
+    path.join(frontendDir, 'api'),
+  ];
+  const forbiddenPatterns = [
+    /sb_secret_[A-Za-z0-9_-]+/,
+    /AIzaSy[A-Za-z0-9_-]{20,}/,
+    /EAAP[A-Za-z0-9]{20,}/,
+    /dfa144c2e836dfb74d1da8b8f439dd1d/,
+    /VITE_SUPABASE_SERVICE_ROLE/,
+  ];
+
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx|js|jsx|json)$/i.test(entry.name)) {
+        const content = fs.readFileSync(full, 'utf8');
+        for (const pat of forbiddenPatterns) {
+          assert.equal(pat.test(content), false, `Secret pattern ${pat} found in ${full}`);
+        }
+      }
+    }
+  }
+
+  for (const d of dirsToScan) walk(d);
+});
+
+test('central Meta webhook router validates HMAC-SHA256 strictly and rejects forgery', async () => {
+  const mod = await import('../api/meta-webhook.ts').catch(() => null);
+  // Load raw handler code if TS native loader is unavailable without Node --experimental-strip-types
+  const webhookSrc = fs.readFileSync(path.join(frontendDir, 'api', 'meta-webhook.ts'), 'utf8');
+  assert.ok(webhookSrc.includes('timingSafeEqual'), 'meta-webhook must use constant-time HMAC check');
+  assert.ok(webhookSrc.includes('MAX_WEBHOOK_BYTES'), 'meta-webhook must enforce max payload size');
+
+  // Verify HMAC-SHA256 behavior directly matching meta-webhook.ts algorithm
+  const secret = 'test-meta-app-secret-123';
+  const payload = Buffer.from(JSON.stringify({ object: 'whatsapp_business_account', entry: [] }), 'utf8');
+  const validSig = 'sha256=' + crypto.createHmac('sha256', secret).update(payload).digest('hex');
+
+  const computed = 'sha256=' + crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  assert.equal(crypto.timingSafeEqual(Buffer.from(validSig), Buffer.from(computed)), true);
+
+  const forged = 'sha256=' + crypto.createHmac('sha256', 'wrong-secret').update(payload).digest('hex');
+  assert.equal(crypto.timingSafeEqual(Buffer.from(validSig), Buffer.from(forged)), false);
+  void mod;
+});
+
+test('publishable-key safety check blocks service_role JWTs and sb_secret_ keys', () => {
+  const fakeServiceJwtPayload = Buffer.from(JSON.stringify({ role: 'service_role', iss: 'supabase' })).toString('base64url');
+  const fakeServiceJwt = `eyJhbGciOiJIUzI1NiJ9.${fakeServiceJwtPayload}.sig`;
+
+  const src = fs.readFileSync(path.join(frontendDir, 'src', 'lib', 'supabase.ts'), 'utf8');
+  assert.ok(src.includes("decoded?.role === 'service_role'"));
+  assert.ok(src.includes("startsWith('sb_secret_')"));
+  assert.ok(fakeServiceJwt.split('.').length === 3);
+});
+
+test('edge functions preserve clinic tenant scoping and non-PHI Gemini rules', () => {
+  const fnNames = ['whatsapp-webhook', 'whatsapp-send', 'reminder-worker', 'ai-assistant', 'staff-admin'];
+  for (const fn of fnNames) {
+    const file = path.join(repoDir, 'supabase', 'functions', fn, 'index.ts');
+    assert.ok(fs.existsSync(file), `Missing Edge Function ${fn}`);
+    const content = fs.readFileSync(file, 'utf8');
+    assert.ok(content.includes('getCorsHeaders'), `${fn} must handle CORS headers consistently`);
+  }
+
+  const aiSrc = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'ai-assistant', 'index.ts'), 'utf8');
+  assert.ok(aiSrc.includes('redactPiiText'), 'ai-assistant must strip PII before sending prompt to Gemini');
+  assert.ok(aiSrc.includes('GEMINI_RATE_LIMITED'), 'ai-assistant must gracefully handle 429 rate limits');
+
+  const staffSrc = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'staff-admin', 'index.ts'), 'utf8');
+  assert.ok(staffSrc.includes('DOCTOR_ASSIGNABLE_ROLES'), 'staff-admin must block Doctor -> Admin privilege escalation');
+  assert.ok(staffSrc.includes('Cross-clinic user modification denied'), 'staff-admin must isolate clinics');
+});

@@ -16,11 +16,11 @@ import {
   BarChart3,
   Folder,
   Settings,
-  Sparkles,
   ShieldCheck,
   Bot,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { CliniqLogo } from '../common/CliniqLogo';
 
 interface NavItem {
   name: string;
@@ -94,16 +94,14 @@ export const Sidebar: React.FC = () => {
     <aside className="w-64 bg-white text-slate-700 flex flex-col h-screen border-r border-[#E8ECF4] select-none flex-shrink-0 shadow-[2px_0_12px_rgba(0,0,0,0.02)] z-20">
       {/* Clinic Brand Header */}
       <div className="h-16 flex items-center gap-3 px-5 border-b border-[#E8ECF4] bg-white">
-        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0F9D91] via-[#4776E6] to-[#8B5CF6] flex items-center justify-center text-white shadow-md shadow-teal-500/20 flex-shrink-0">
-          <Sparkles className="w-5 h-5 text-white" />
-        </div>
+        <CliniqLogo size="md" />
         <div className="overflow-hidden">
-          <h1 className="text-sm font-bold text-[#20243A] tracking-tight truncate leading-tight">
-            Ponytail Clinic
+          <h1 className="text-sm font-extrabold text-[#20243A] tracking-tight truncate leading-tight">
+            CLINIQ
           </h1>
           <div className="flex items-center gap-1.5 mt-0.5">
             <span className="text-[10px] font-bold text-teal-700 bg-teal-50 border border-teal-200 px-1.5 py-0.2 rounded uppercase tracking-wider">
-              Dermatology EMR
+              Clinic Management
             </span>
           </div>
         </div>
@@ -155,21 +153,21 @@ export const Sidebar: React.FC = () => {
         })}
       </nav>
 
-      {/* Offline Status Callout in Sidebar Footer */}
+      {/* Cloud Sync Callout in Sidebar Footer */}
       <div className="p-3 border-t border-[#E8ECF4] bg-[#F7F8FC]">
         <div className="p-3 rounded-xl bg-white border border-[#E8ECF4] shadow-xs">
           <div className="flex items-center justify-between font-bold text-xs text-[#20243A] mb-1">
             <span className="flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-green-600" />
-              Offline-First Engine
+              <ShieldCheck className="w-3.5 h-3.5 text-teal-600" />
+              CLINIQ Cloud Sync
             </span>
             <span className="flex h-2 w-2 relative">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-teal-500"></span>
             </span>
           </div>
           <p className="text-[11px] text-slate-500 leading-relaxed">
-            Local clinic operations persist without internet. Records sync automatically.
+            Reception &amp; Doctor desks share live updates with encrypted clinic access.
           </p>
         </div>
       </div>

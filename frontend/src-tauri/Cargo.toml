@@ -1,8 +1,8 @@
 [package]
-name = "ponytail-clinic-app"
+name = "cliniq-desktop"
 version = "1.0.0"
-description = "Ponytail Dermatology Clinic Management System - Windows Desktop"
-authors = ["Ponytail Health Systems"]
+description = "CLINIQ – Clinic Management System Windows Desktop Application"
+authors = ["CLINIQ Clinic Management System"]
 edition = "2021"
 
 [build-dependencies]

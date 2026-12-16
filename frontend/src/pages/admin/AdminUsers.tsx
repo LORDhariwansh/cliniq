@@ -28,7 +28,7 @@ export const AdminUsersPage: React.FC = () => {
           {
             id: 'v-1',
             username: 'vendor.admin',
-            email: 'admin@ponytailtechnologies.com',
+            email: 'admin@cliniq.example',
             full_name: 'Alex Mercer',
             phone: '+91 99999 00001',
             role: 'SUPER_ADMIN',
@@ -38,7 +38,7 @@ export const AdminUsersPage: React.FC = () => {
           {
             id: 'v-2',
             username: 'vendor.support',
-            email: 'support@ponytailtechnologies.com',
+            email: 'support@cliniq.example',
             full_name: 'Kavita Rao',
             phone: '+91 99999 00002',
             role: 'SUPPORT',

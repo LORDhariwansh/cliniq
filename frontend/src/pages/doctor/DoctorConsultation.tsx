@@ -18,7 +18,8 @@ import {
   Upload,
   History
 } from 'lucide-react';
-import { apiRequest, getLocalTodayIso, getStoredToken, openAuthenticatedFile } from '../../lib/api';
+import { apiRequest, getLocalTodayIso, openAuthenticatedFile } from '../../lib/api';
+import { getClinicalPhotoSignedUrl } from '../../lib/supabaseRouter';
 import { BodyMap, BodyPin } from '../../components/emr/BodyMap';
 
 interface MedicineItem {
@@ -55,22 +56,15 @@ const AuthenticatedPhoto: React.FC<PhotoThumbProps> = ({ photoId, alt, className
 
   useEffect(() => {
     let cancelled = false;
-    let objUrl: string | null = null;
-    const token = getStoredToken();
-    fetch(`/api/v1/photos/${photoId}/thumbnail`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-      .then((r) => (r.ok ? r.blob() : null))
-      .then((blob) => {
-        if (!cancelled && blob) {
-          objUrl = URL.createObjectURL(blob);
-          setSrc(objUrl);
+    getClinicalPhotoSignedUrl(photoId, true)
+      .then((signedUrl) => {
+        if (!cancelled && signedUrl) {
+          setSrc(signedUrl);
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
-      if (objUrl) URL.revokeObjectURL(objUrl);
     };
   }, [photoId]);
 

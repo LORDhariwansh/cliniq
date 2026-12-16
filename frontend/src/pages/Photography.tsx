@@ -18,7 +18,8 @@ import {
   Search,
   XCircle,
 } from 'lucide-react';
-import { apiRequest, getStoredToken } from '../lib/api';
+import { apiRequest } from '../lib/api';
+import { getClinicalPhotoSignedUrl } from '../lib/supabaseRouter';
 
 const AuthPhotoImg: React.FC<{ photoId: string; alt: string; className?: string; style?: React.CSSProperties }> = ({
   photoId,
@@ -29,22 +30,15 @@ const AuthPhotoImg: React.FC<{ photoId: string; alt: string; className?: string;
   const [src, setSrc] = useState<string>('');
   useEffect(() => {
     let cancelled = false;
-    let objUrl: string | null = null;
-    const token = getStoredToken();
-    fetch(`/api/v1/photos/${photoId}/file`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-      .then((r) => (r.ok ? r.blob() : null))
-      .then((blob) => {
-        if (!cancelled && blob) {
-          objUrl = URL.createObjectURL(blob);
-          setSrc(objUrl);
+    getClinicalPhotoSignedUrl(photoId, false)
+      .then((signedUrl) => {
+        if (!cancelled && signedUrl) {
+          setSrc(signedUrl);
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
-      if (objUrl) URL.revokeObjectURL(objUrl);
     };
   }, [photoId]);
   if (!src) return <div className={`bg-slate-200 animate-pulse ${className || ''}`} style={style} />;

@@ -1,16 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Layers,
-  Server,
-  Plus,
-  CheckCircle2,
-  Clock,
-  KeyRound,
-  ShieldCheck,
   Building2,
-  Phone,
-  Mail,
-  MapPin
+  ArrowRight,
+  AlertTriangle
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
 import { ClinicInstallation } from '../../types';
@@ -18,36 +12,18 @@ import { ClinicInstallation } from '../../types';
 export const AdminClinicsPage: React.FC = () => {
   const [installations, setInstallations] = useState<ClinicInstallation[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchClinics = async () => {
       try {
         setIsLoading(true);
+        setErrorMsg(null);
         const res = await apiRequest<ClinicInstallation[]>('/admin/clinics');
-        setInstallations(res);
-      } catch {
-        // Fallback demo record
-        setInstallations([
-          {
-            id: 'inst-1',
-            clinic_id: 'cl-1',
-            clinic_name: 'Ponytail Dermatology & Hair Clinic',
-            installation_id: 'INST-MUM-001',
-            machine_name: 'DESKTOP-DERM-MUMBAI',
-            app_version: '1.0.0',
-            os_version: 'Windows 11 Pro 64-bit',
-            database_engine: 'PostgreSQL 18.4',
-            status: 'ONLINE',
-            last_heartbeat_at: new Date().toISOString(),
-            database_status: 'HEALTHY',
-            backup_status: 'UP_TO_DATE',
-            integration_status: 'OPERATIONAL',
-            license_type: 'ENTERPRISE_PILOT',
-            license_key: 'LIC-PONY-2026-PILOT-8891',
-            is_active: true,
-            notes: 'Primary pilot clinic deployment. Multi-week evaluation with Dr. Sarah Jenkins.',
-          },
-        ]);
+        setInstallations(res || []);
+      } catch (err: any) {
+        setInstallations([]);
+        setErrorMsg(err?.message || 'Unable to fetch registered clinics from central SaaS registry.');
       } finally {
         setIsLoading(false);
       }
@@ -58,18 +34,38 @@ export const AdminClinicsPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      <div className="bg-slate-900 p-6 sm:p-8 rounded-3xl border border-slate-800 shadow-xl flex items-center justify-between">
+      <div className="bg-slate-900 p-6 sm:p-8 rounded-3xl border border-slate-800 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-950/80 border border-blue-700/50 text-blue-300 text-xs font-bold mb-3">
             <Layers className="w-3.5 h-3.5 text-blue-400" />
-            <span>Clinic Installation Registry</span>
+            <span>Central Multi-Clinic Registry</span>
           </div>
           <h1 className="text-3xl font-extrabold text-white tracking-tight">Registered Clinics</h1>
           <p className="text-sm font-medium text-slate-400 mt-1">
-            Isolated tenant database instances and desktop application licensing.
+            Isolated tenant Supabase projects, schema versions, and WhatsApp Cloud connections. Zero patient PHI stored centrally.
           </p>
         </div>
+        <Link
+          to="/onboarding"
+          className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold inline-flex items-center gap-2 w-max"
+        >
+          <span>Onboard / Switch Clinic</span>
+          <ArrowRight className="w-4 h-4" />
+        </Link>
       </div>
+
+      {errorMsg && (
+        <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-800 text-rose-200 text-xs font-semibold flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-400" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {!isLoading && installations.length === 0 && !errorMsg && (
+        <div className="p-8 rounded-3xl bg-slate-900 border border-slate-800 text-center text-slate-400 text-sm">
+          No registered clinic tenants found yet. Use the Onboarding Wizard to register your first clinic Supabase project.
+        </div>
+      )}
 
       <div className="space-y-4">
         {installations.map((inst) => (

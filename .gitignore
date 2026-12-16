@@ -22,7 +22,11 @@ backups/
 
 # Environment variables
 .env
+.env.local
+.env.*.local
 backend/.env
+frontend/.env
+supabase/.temp/
 
 # IDE / OS
 .vscode/

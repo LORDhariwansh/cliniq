@@ -2,10 +2,15 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { StatusProvider } from './context/StatusContext';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { CliniqLogo } from './components/common/CliniqLogo';
+import { RealtimeSyncManager } from './components/common/RealtimeSyncManager';
 
 // Existing App Shell & Pages (Preserved for compatibility)
 import { AppShell } from './components/layout/AppShell';
 import { Login } from './pages/Login';
+import { ResetPasswordPage } from './pages/ResetPassword';
+import { OnboardingWizard } from './pages/OnboardingWizard';
 import { Dashboard } from './pages/Dashboard';
 import { ReceptionPage } from './pages/Reception';
 import { SettingsPage } from './pages/Settings';
@@ -52,9 +57,10 @@ import { AdminUsersPage } from './pages/admin/AdminUsers';
 
 // Role Protected Route Guards
 const ReceptionGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isAuthenticated, isLoading, userType } = useAuth();
+  const { isAuthenticated, isLoading, userType, hasRole } = useAuth();
   if (isLoading) return <LoadingScreen message="Accessing Reception Desk..." />;
   if (!isAuthenticated || userType !== 'CLINIC') return <Navigate to="/reception/login" replace />;
+  if (!hasRole('RECEPTIONIST') && !hasRole('ADMIN')) return <Navigate to="/doctor/dashboard" replace />;
   return <>{children}</>;
 };
 
@@ -76,8 +82,9 @@ const VendorGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 const LoadingScreen: React.FC<{ message: string }> = ({ message }) => (
   <div className="h-screen w-screen flex items-center justify-center bg-[#F7F8FC] text-slate-700">
     <div className="flex flex-col items-center gap-3">
-      <div className="w-9 h-9 border-3 border-teal-600 border-t-transparent rounded-full animate-spin" />
-      <p className="text-xs font-semibold text-slate-500">{message}</p>
+      <CliniqLogo size="lg" />
+      <div className="w-7 h-7 border-2 border-[#0F9D91] border-t-transparent rounded-full animate-spin mt-1" />
+      <p className="text-xs font-semibold text-slate-600">{message}</p>
     </div>
   </div>
 );
@@ -85,7 +92,7 @@ const LoadingScreen: React.FC<{ message: string }> = ({ message }) => (
 // Intelligent Root Dispatcher
 const RootDispatcher: React.FC = () => {
   const { isAuthenticated, isLoading, userType, portal, hasRole } = useAuth();
-  if (isLoading) return <LoadingScreen message="Loading Ponytail Clinic..." />;
+  if (isLoading) return <LoadingScreen message="Loading CLINIQ – Clinic Management System..." />;
   if (!isAuthenticated) return <Navigate to="/reception/login" replace />;
 
   if (userType === 'VENDOR') return <Navigate to="/admin/overview" replace />;
@@ -95,17 +102,21 @@ const RootDispatcher: React.FC = () => {
 
 export const App: React.FC = () => {
   return (
-    <BrowserRouter>
-      <StatusProvider>
-        <AuthProvider>
-          <Routes>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <StatusProvider>
+          <AuthProvider>
+            <RealtimeSyncManager />
+            <Routes>
             {/* Root Intelligent Redirection */}
             <Route path="/" element={<RootDispatcher />} />
 
-            {/* 1. SEPARATE ROLE LOGINS */}
+            {/* 1. SEPARATE ROLE LOGINS & ACCOUNT RECOVERY */}
             <Route path="/reception/login" element={<ReceptionLogin />} />
             <Route path="/doctor/login" element={<DoctorLogin />} />
             <Route path="/admin/login" element={<AdminLogin />} />
+            <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/onboarding" element={<OnboardingWizard />} />
             <Route path="/login" element={<Navigate to="/reception/login" replace />} />
 
             {/* 2. RECEPTIONIST DASHBOARD ROUTE TREE (/reception/*) */}
@@ -124,6 +135,8 @@ export const App: React.FC = () => {
               <Route path="appointments" element={<AppointmentsPage />} />
               <Route path="patients" element={<PatientsPage />} />
               <Route path="billing" element={<ReceptionBilling />} />
+              <Route path="documents" element={<DocumentsPage />} />
+              <Route path="prescriptions" element={<PrescriptionsPage />} />
               <Route path="followups" element={<ReceptionFollowups />} />
               <Route path="whatsapp" element={<ReceptionWhatsApp />} />
               <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
@@ -146,6 +159,8 @@ export const App: React.FC = () => {
               <Route path="photography" element={<PhotographyPage />} />
               <Route path="procedures" element={<ProceduresPage />} />
               <Route path="patients" element={<PatientsPage />} />
+              <Route path="documents" element={<DocumentsPage />} />
+              <Route path="reports" element={<ReportsPage />} />
               <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
               <Route path="settings" element={<SettingsPage />} />
             </Route>
@@ -200,5 +215,6 @@ export const App: React.FC = () => {
         </AuthProvider>
       </StatusProvider>
     </BrowserRouter>
+  </ErrorBoundary>
   );
 };

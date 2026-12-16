@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -10,18 +10,28 @@ import {
   MessageSquare,
   BellRing,
   LogOut,
-  Sparkles,
-  Phone,
   ShieldCheck,
   Search,
-  UserCheck,
-  Bot
+  Bot,
+  FolderOpen,
+  FileText,
+  Info,
+  WifiOff,
+  RefreshCw,
+  Menu,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useStatus } from '../../context/StatusContext';
+import { CliniqLogo } from '../common/CliniqLogo';
+import { AboutCliniqModal } from '../common/AboutCliniqModal';
 
 export const ReceptionShell: React.FC = () => {
   const { user, logout } = useAuth();
+  const { isOnline, isServerReachable, realtimeStatus, connectionLabel } = useStatus();
   const navigate = useNavigate();
+  const [showAbout, setShowAbout] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const handleLogout = async () => {
     await logout();
@@ -34,31 +44,59 @@ export const ReceptionShell: React.FC = () => {
     { name: 'Quick Registration', path: '/reception/register', icon: UserPlus, color: 'teal' },
     { name: 'Appointments', path: '/reception/appointments', icon: Calendar, color: 'blue' },
     { name: 'Patient Search', path: '/reception/patients', icon: Users, color: 'purple' },
+    { name: 'Patient Documents', path: '/reception/documents', icon: FolderOpen, color: 'blue' },
+    { name: 'Prescriptions (View)', path: '/reception/prescriptions', icon: FileText, color: 'purple' },
     { name: 'Front-Desk Billing', path: '/reception/billing', icon: Receipt, color: 'green' },
     { name: 'WhatsApp AI Assistant', path: '/reception/whatsapp-ai', icon: Bot, badge: 'AI', color: 'teal' },
     { name: 'WhatsApp & SMS', path: '/reception/whatsapp', icon: MessageSquare, color: 'green' },
     { name: 'Follow-ups Due', path: '/reception/followups', icon: BellRing, color: 'coral' },
   ];
 
+  const isHealthy = isOnline && isServerReachable;
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#F7F8FC]">
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/40 z-30 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
       {/* Reception Sidebar */}
-      <aside className="w-64 bg-white text-slate-700 flex flex-col h-screen border-r border-[#E8ECF4] select-none flex-shrink-0 shadow-[2px_0_12px_rgba(0,0,0,0.02)] z-20">
+      <aside
+        className={`fixed inset-y-0 left-0 lg:static w-64 bg-white text-slate-700 flex flex-col h-screen border-r border-[#E8ECF4] select-none flex-shrink-0 shadow-[2px_0_12px_rgba(0,0,0,0.02)] z-40 transform transition-transform duration-200 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
         {/* Brand Header */}
-        <div className="h-16 flex items-center gap-3 px-5 border-b border-[#E8ECF4] bg-white">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#4776E6] to-[#0F9D91] flex items-center justify-center text-white shadow-md shadow-blue-500/20 flex-shrink-0">
-            <Sparkles className="w-5 h-5 text-white" />
-          </div>
-          <div className="overflow-hidden">
-            <h1 className="text-sm font-bold text-[#20243A] tracking-tight truncate leading-tight">
-              Ponytail Clinic
-            </h1>
-            <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.2 rounded uppercase tracking-wider">
-                Reception Desk
-              </span>
+        <div className="h-16 flex items-center justify-between px-5 border-b border-[#E8ECF4] bg-white">
+          <div className="flex items-center gap-3 overflow-hidden">
+            <CliniqLogo size="md" variant="reception" />
+            <div className="overflow-hidden">
+              <h1 className="text-sm font-extrabold text-[#20243A] tracking-tight truncate leading-tight">
+                CLINIQ
+              </h1>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.2 rounded uppercase tracking-wider">
+                  Reception Desk
+                </span>
+              </div>
             </div>
           </div>
+          <button
+            onClick={() => setShowAbout(true)}
+            title="About CLINIQ"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+          >
+            <Info className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => setMobileNavOpen(false)}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 lg:hidden"
+            aria-label="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Doctor Status Banner */}
@@ -78,6 +116,7 @@ export const ReceptionShell: React.FC = () => {
               <NavLink
                 key={item.path}
                 to={item.path}
+                onClick={() => setMobileNavOpen(false)}
                 className={({ isActive }) =>
                   `flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${
                     isActive
@@ -132,8 +171,16 @@ export const ReceptionShell: React.FC = () => {
       {/* Main Content Workspace */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
         {/* Top Header */}
-        <header className="h-16 bg-white border-b border-[#E8ECF4] px-6 flex items-center justify-between z-10 flex-shrink-0">
-          <div className="flex items-center gap-4 flex-1 max-w-lg">
+        <header className="h-16 bg-white border-b border-[#E8ECF4] px-4 lg:px-6 flex items-center justify-between gap-3 z-10 flex-shrink-0">
+          <div className="flex items-center gap-3 flex-1 max-w-lg">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 rounded-xl border border-[#E8ECF4] text-slate-600 hover:bg-slate-50"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
             <div className="relative w-full">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
@@ -150,16 +197,30 @@ export const ReceptionShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-4">
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-green-50 border border-green-200 text-green-700 text-xs font-bold">
-              <ShieldCheck className="w-4 h-4 text-green-600" />
-              <span>Offline Database Connected</span>
+            <div
+              className={`hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold ${
+                isHealthy
+                  ? realtimeStatus === 'Synchronizing'
+                    ? 'bg-blue-50 border-blue-200 text-blue-700'
+                    : 'bg-green-50 border-green-200 text-green-700'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}
+            >
+              {!isHealthy ? (
+                <WifiOff className="w-4 h-4 text-rose-600" />
+              ) : realtimeStatus === 'Synchronizing' ? (
+                <RefreshCw className="w-4 h-4 text-blue-600 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-green-600" />
+              )}
+              <span>{connectionLabel}</span>
             </div>
 
             <div className="text-right text-xs">
               <p className="font-bold text-[#20243A]">
                 {new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
               </p>
-              <p className="text-slate-500 font-medium">Front-Desk Station #1</p>
+              <p className="text-slate-500 font-medium">CLINIQ Front Desk</p>
             </div>
           </div>
         </header>
@@ -169,6 +230,7 @@ export const ReceptionShell: React.FC = () => {
           <Outlet />
         </main>
       </div>
+      <AboutCliniqModal isOpen={showAbout} onClose={() => setShowAbout(false)} />
     </div>
   );
 };

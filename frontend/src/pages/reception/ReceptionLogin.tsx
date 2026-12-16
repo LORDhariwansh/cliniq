@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
-  Sparkles,
   Lock,
   User,
   Eye,
@@ -14,6 +13,7 @@ import {
   ShieldCheck,
   ArrowRight
 } from 'lucide-react';
+import { CliniqLogo } from '../../components/common/CliniqLogo';
 
 export const ReceptionLogin: React.FC = () => {
   const [username, setUsername] = useState('');
@@ -21,15 +21,31 @@ export const ReceptionLogin: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const { receptionLogin } = useAuth();
+  const { receptionLogin, resetPassword } = useAuth();
   const navigate = useNavigate();
+
+  const handleForgot = async () => {
+    setError(null);
+    setNotice(null);
+    if (!username.trim()) {
+      setError('Enter your reception staff email first, then click Forgot Password.');
+      return;
+    }
+    try {
+      await resetPassword(username);
+      setNotice('Password reset instructions sent if this email is registered.');
+    } catch (err: any) {
+      setError(err?.message || 'Unable to trigger password reset.');
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!username || !password) {
-      setError('Please enter your reception username and password');
+      setError('Please enter your reception email / username and password');
       return;
     }
 
@@ -46,12 +62,6 @@ export const ReceptionLogin: React.FC = () => {
     }
   };
 
-  const handleQuickDemo = () => {
-    setUsername('reception');
-    setPassword('reception123');
-    setError(null);
-  };
-
   return (
     <div className="min-h-screen w-screen flex bg-gradient-to-br from-blue-50 via-teal-50 to-[#F7F8FC] text-[#20243A]">
       {/* Left Visual Brand Column */}
@@ -62,12 +72,12 @@ export const ReceptionLogin: React.FC = () => {
 
         <div className="relative z-10">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#4776E6] to-[#0F9D91] flex items-center justify-center text-white shadow-lg shadow-blue-500/20">
-              <Sparkles className="w-6 h-6 text-white" />
-            </div>
+            <CliniqLogo size="lg" variant="reception" />
             <div>
-              <h1 className="text-xl font-bold text-[#20243A] tracking-tight">Ponytail Clinic</h1>
-              <p className="text-xs font-semibold text-blue-600 uppercase tracking-wider">Reception Desk Portal</p>
+              <h1 className="text-xl font-extrabold text-[#20243A] tracking-tight">CLINIQ</h1>
+              <p className="text-xs font-semibold text-blue-600 uppercase tracking-wider">
+                Clinic Management System • Reception Desk
+              </p>
             </div>
           </div>
         </div>
@@ -75,7 +85,7 @@ export const ReceptionLogin: React.FC = () => {
         <div className="relative z-10 max-w-md my-auto space-y-6">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold">
             <Clock className="w-4 h-4 text-blue-600" />
-            Front-Desk & Patient Queue Operations
+            Front-Desk &amp; Patient Queue Operations
           </div>
           
           <h2 className="text-3xl font-extrabold text-[#20243A] tracking-tight leading-snug">
@@ -83,7 +93,7 @@ export const ReceptionLogin: React.FC = () => {
           </h2>
           
           <p className="text-slate-600 text-base leading-relaxed">
-            Register walk-ins in seconds, manage doctor queues, print receipts, and send automated WhatsApp reminders with zero training required.
+            Register walk-ins in seconds, synchronize live doctor queues, generate receipts, and coordinate WhatsApp reminders across your clinic workstations.
           </p>
 
           <div className="space-y-3 pt-2">
@@ -91,26 +101,26 @@ export const ReceptionLogin: React.FC = () => {
               <div className="w-6 h-6 rounded-full bg-green-100 text-green-700 flex items-center justify-center flex-shrink-0">
                 <CheckCircle2 className="w-4 h-4" />
               </div>
-              <span>1-Click Patient Check-In & Queue Token generation</span>
+              <span>1-Click Patient Check-In &amp; Live Doctor Queue Sync</span>
             </div>
             <div className="flex items-center gap-3 text-sm font-medium text-slate-700">
               <div className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center flex-shrink-0">
                 <CalendarCheck className="w-4 h-4" />
               </div>
-              <span>Collision-free appointment scheduling with instant WhatsApp confirmation</span>
+              <span>Collision-free appointment scheduling with WhatsApp confirmation</span>
             </div>
             <div className="flex items-center gap-3 text-sm font-medium text-slate-700">
               <div className="w-6 h-6 rounded-full bg-teal-100 text-teal-700 flex items-center justify-center flex-shrink-0">
                 <ShieldCheck className="w-4 h-4" />
               </div>
-              <span>100% Offline-First local database reliability on Windows</span>
+              <span>Role-isolated access with private document storage</span>
             </div>
           </div>
         </div>
 
         <div className="relative z-10 pt-6 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span>Ponytail Healthcare OS v1.0.0</span>
-          <span>Offline Desktop Edition</span>
+          <span>CLINIQ – Clinic Management System v1.0.0</span>
+          <span>Cloud Web Platform (Real-Time Sync)</span>
         </div>
       </div>
 
@@ -122,19 +132,20 @@ export const ReceptionLogin: React.FC = () => {
               <span className="px-3 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800">
                 Reception Terminal
               </span>
-              <button
-                type="button"
-                onClick={handleQuickDemo}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-800 underline flex items-center gap-1"
-              >
-                Auto-fill Demo Credentials
-              </button>
+              <span className="text-[11px] font-semibold text-slate-400">CLINIQ Web App</span>
             </div>
             <h3 className="text-2xl font-bold text-[#20243A] mt-3">Welcome, Reception Staff</h3>
             <p className="text-slate-500 text-sm mt-1">
-              Please enter your username and password to open the front-desk register.
+              Sign in with your dedicated reception staff email or username.
             </p>
           </div>
+
+          {notice && (
+            <div className="mb-6 p-4 rounded-xl bg-green-50 border border-green-200 flex items-start gap-3 text-green-800 text-sm animate-fadeIn">
+              <CheckCircle2 className="w-5 h-5 flex-shrink-0 mt-0.5 text-green-600" />
+              <p className="text-xs font-semibold">{notice}</p>
+            </div>
+          )}
 
           {error && (
             <div className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 flex items-start gap-3 text-red-700 text-sm animate-fadeIn">
@@ -205,7 +216,7 @@ export const ReceptionLogin: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => alert('Please contact Dr. Sarah Jenkins or Clinic Administrator to reset front-desk credentials.')}
+                onClick={handleForgot}
                 className="text-xs font-semibold text-blue-600 hover:text-blue-800"
               >
                 Forgot Password?
@@ -228,21 +239,32 @@ export const ReceptionLogin: React.FC = () => {
             </button>
           </form>
 
-          {/* Quick links to Doctor & Admin portals */}
-          <div className="mt-8 pt-6 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>Other portals:</span>
-            <div className="flex gap-4">
+          {/* Quick links to Doctor, Admin & Clinic Onboarding */}
+          <div className="mt-8 pt-6 border-t border-slate-100 space-y-3 text-xs text-slate-500">
+            <div className="flex items-center justify-between">
+              <span>Other portals:</span>
+              <div className="flex gap-4">
+                <button
+                  onClick={() => navigate('/doctor/login')}
+                  className="font-semibold text-teal-600 hover:underline"
+                >
+                  Doctor Login →
+                </button>
+                <button
+                  onClick={() => navigate('/admin/login')}
+                  className="font-semibold text-slate-600 hover:underline"
+                >
+                  Vendor Admin →
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+              <span>Connect another clinic Supabase workspace:</span>
               <button
-                onClick={() => navigate('/doctor/login')}
-                className="font-semibold text-teal-600 hover:underline"
+                onClick={() => navigate('/onboarding')}
+                className="font-bold text-blue-600 hover:underline"
               >
-                Doctor Login →
-              </button>
-              <button
-                onClick={() => navigate('/admin/login')}
-                className="font-semibold text-slate-600 hover:underline"
-              >
-                Vendor Admin →
+                Clinic Onboarding / Switcher →
               </button>
             </div>
           </div>

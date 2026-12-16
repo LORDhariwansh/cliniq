@@ -172,13 +172,13 @@ export const PatientsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    const q = searchParams.get('search') || '';
+    const q = searchParams.get('search') || searchParams.get('q') || '';
     if (q) setSearchQuery(q);
     fetchPatients(q);
     if (searchParams.get('action') === 'new') {
       setIsModalOpen(true);
     }
-  }, []);
+  }, [searchParams]);
 
   // Fetch patient sub-records when selected
   useEffect(() => {

@@ -81,7 +81,12 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     fetchStats();
     const interval = setInterval(fetchStats, 10000); // 10s live polling
-    return () => clearInterval(interval);
+    const handleSync = () => fetchStats();
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('cliniq:realtime-sync', handleSync);
+    };
   }, []);
 
   const handleStatusChange = async (appointmentId: string, newStatus: string) => {
@@ -114,7 +119,7 @@ export const Dashboard: React.FC = () => {
             Welcome back, {user?.full_name || 'Dr. Sarah'} 👋
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-xl">
-            {health?.clinic_name || 'Ponytail Dermatology & Hair Clinic'} &bull; Ready for offline & local clinic operations.
+            {health?.clinic_name || 'CLINIQ Clinic'} &bull; Shared clinic operations synchronized.
           </p>
         </div>
 
@@ -456,17 +461,17 @@ export const Dashboard: React.FC = () => {
           <div className="bg-gradient-to-br from-teal-50 to-white rounded-2xl border border-teal-200/70 p-5 shadow-card">
             <div className="flex items-center gap-2.5 text-teal-800 font-bold text-xs mb-3">
               <ShieldCheck className="w-4 h-4 text-teal-600" />
-              <span>Offline-First System Status</span>
+              <span>Cloud SaaS System Status</span>
             </div>
             <div className="space-y-2 text-xs text-slate-600">
               <div className="flex items-center justify-between py-1 border-b border-teal-100">
-                <span className="text-slate-500">Local Database</span>
-                <span className="font-mono font-bold text-teal-700">PostgreSQL 18 (5433)</span>
+                <span className="text-slate-500">Shared Database</span>
+                <span className="font-mono font-bold text-teal-700">Supabase PostgreSQL + RLS</span>
               </div>
               <div className="flex items-center justify-between py-1 border-b border-teal-100">
-                <span className="text-slate-500">Free Disk Space</span>
+                <span className="text-slate-500">Connection Mode</span>
                 <span className="font-bold text-[#20243A]">
-                  {health?.free_disk_space_gb ? `${health.free_disk_space_gb} GB` : 'Available'}
+                  {health?.database === 'connected' ? 'Synced Over HTTPS' : 'Check Connectivity'}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1">

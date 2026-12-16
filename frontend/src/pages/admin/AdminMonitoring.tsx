@@ -24,36 +24,7 @@ export const AdminMonitoringPage: React.FC = () => {
       const res = await apiRequest<AdminMonitoring>('/admin/monitoring');
       setTelemetry(res);
     } catch {
-      setTelemetry({
-        system_status: 'HEALTHY',
-        api_health: 'OK (Latency: 3.8ms)',
-        database_status: 'PostgreSQL 18.4 - 127.0.0.1:5433 (Connected)',
-        database_version: 'PostgreSQL 18.4 on x86_64-windows',
-        free_disk_space_gb: 28.6,
-        app_version: '1.0.0',
-        active_workers: 3,
-        whatsapp_status: 'Online (Verified Webhook)',
-        sms_status: 'Mock Gateway Active',
-        recent_error_logs: [
-          {
-            id: 'log-1',
-            timestamp: new Date().toISOString(),
-            action: 'HEARTBEAT_CHECK',
-            entity: 'ClinicInstallation',
-            details: 'Routine background heartbeat received from INST-MUM-001',
-            ip_address: '127.0.0.1',
-          },
-          {
-            id: 'log-2',
-            timestamp: new Date(Date.now() - 3600000).toISOString(),
-            action: 'BACKUP_CRON',
-            entity: 'Database',
-            details: 'Local clinical database verified: 0 corrupt records',
-            ip_address: '127.0.0.1',
-          },
-        ],
-        active_sessions_count: 2,
-      });
+      setTelemetry(null);
     } finally {
       setIsLoading(false);
     }
@@ -102,20 +73,20 @@ export const AdminMonitoringPage: React.FC = () => {
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">FastAPI Backend</span>
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Control Plane &amp; API</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           </div>
-          <p className="text-2xl font-extrabold text-white">{telemetry?.api_health || 'OK'}</p>
-          <p className="text-xs text-slate-400 font-medium mt-1">Uvicorn on Port 8000</p>
+          <p className="text-2xl font-extrabold text-white">{telemetry?.api_health || 'Checking...'}</p>
+          <p className="text-xs text-slate-400 font-medium mt-1">Supabase PostgREST &amp; Vercel Edge/Functions</p>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Active Workers</span>
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">WhatsApp Readiness</span>
             <Server className="w-4 h-4 text-teal-400" />
           </div>
-          <p className="text-2xl font-extrabold text-white">{telemetry?.active_workers || 3} Background</p>
-          <p className="text-xs text-slate-400 font-medium mt-1">WhatsApp, Backup, Watchdog</p>
+          <p className="text-2xl font-extrabold text-white">{telemetry?.whatsapp_status || 'UNVERIFIED'}</p>
+          <p className="text-xs text-slate-400 font-medium mt-1">Webhook router + 15m pg_cron</p>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
@@ -123,8 +94,8 @@ export const AdminMonitoringPage: React.FC = () => {
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Database Engine</span>
             <Database className="w-4 h-4 text-purple-400" />
           </div>
-          <p className="text-2xl font-extrabold text-white">PostgreSQL 18</p>
-          <p className="text-xs text-emerald-400 font-semibold mt-1">Port 5433 • Connected</p>
+          <p className="text-2xl font-extrabold text-white">{telemetry?.database_status || 'UNKNOWN'}</p>
+          <p className="text-xs text-emerald-400 font-semibold mt-1">{telemetry?.database_version || 'PostgreSQL Cloud'}</p>
         </div>
       </div>
 

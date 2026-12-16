@@ -1,3 +1,6 @@
+import { isSupabaseConfigured } from './supabase';
+import { routeSupabaseRequest, routeOpenAuthenticatedFile } from './supabaseRouter';
+
 const API_BASE = '/api/v1';
 
 export class ApiError extends Error {
@@ -29,6 +32,18 @@ export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (isSupabaseConfigured && !endpoint.startsWith('http')) {
+    try {
+      return (await routeSupabaseRequest(endpoint, options)) as T;
+    } catch (err: any) {
+      const msg = err?.message || 'Supabase request failed';
+      if (msg.toLowerCase().includes('jwt') || msg.toLowerCase().includes('session expired')) {
+        window.dispatchEvent(new Event('auth:unauthorized'));
+      }
+      throw new ApiError(400, msg, err);
+    }
+  }
+
   const token = getStoredToken();
   const headers = new Headers(options.headers || {});
 
@@ -49,7 +64,6 @@ export async function apiRequest<T = any>(
     });
 
     if (response.status === 401) {
-      // If unauthorized, clear token and notify session expired if not on login
       if (!endpoint.includes('/auth/login') && !endpoint.includes('/auth/quick-pin-login')) {
         clearStoredToken();
         window.dispatchEvent(new Event('auth:unauthorized'));
@@ -72,7 +86,7 @@ export async function apiRequest<T = any>(
     return data as T;
   } catch (err: any) {
     if (err instanceof ApiError) throw err;
-    throw new ApiError(0, err.message || 'Network connection failed. Operating in offline mode.');
+    throw new ApiError(0, err.message || 'Network disconnected. Internet connection is required — changes were not saved.');
   }
 }
 
@@ -85,6 +99,11 @@ export function getLocalTodayIso(): string {
 }
 
 export async function openAuthenticatedFile(endpoint: string, fallbackFilename = 'document.pdf'): Promise<void> {
+  if (isSupabaseConfigured && !endpoint.startsWith('http')) {
+    await routeOpenAuthenticatedFile(endpoint, fallbackFilename);
+    return;
+  }
+
   const token = getStoredToken();
   const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
   const resp = await fetch(url, {

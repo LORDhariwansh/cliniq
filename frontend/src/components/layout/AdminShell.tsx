@@ -1,25 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import {
   Server,
   Activity,
   Layers,
-  ShieldAlert,
   LogOut,
   Terminal,
   Database,
   HardDrive,
   Users,
   KeyRound,
-  FileCode2,
   Headphones,
-  CheckCircle2
+  CheckCircle2,
+  Menu,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 
 export const AdminShell: React.FC = () => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const handleLogout = async () => {
     await logout();
@@ -37,23 +38,43 @@ export const AdminShell: React.FC = () => {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 bg-slate-950/60 z-30 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
       {/* Enterprise Dark Sidebar */}
-      <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col h-screen select-none flex-shrink-0 z-20">
+      <aside
+        className={`fixed inset-y-0 left-0 lg:static w-64 bg-slate-900 border-r border-slate-800 flex flex-col h-screen select-none flex-shrink-0 z-40 transform transition-transform duration-200 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
         {/* Brand Header */}
-        <div className="h-16 flex items-center gap-3 px-5 border-b border-slate-800 bg-slate-900">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/20 flex-shrink-0">
-            <Terminal className="w-5 h-5 text-white" />
-          </div>
-          <div className="overflow-hidden">
-            <h1 className="text-sm font-bold text-white tracking-tight truncate leading-tight">
-              Ponytail Tech
-            </h1>
-            <div className="flex items-center gap-1.5 mt-0.5">
-              <span className="text-[10px] font-bold text-indigo-400 bg-indigo-950/80 border border-indigo-700/50 px-1.5 py-0.2 rounded uppercase tracking-wider">
-                Vendor HQ Admin
-              </span>
+        <div className="h-16 flex items-center justify-between gap-2 px-5 border-b border-slate-800 bg-slate-900">
+          <div className="flex items-center gap-3 overflow-hidden">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/20 flex-shrink-0">
+              <Terminal className="w-5 h-5 text-white" />
+            </div>
+            <div className="overflow-hidden">
+              <h1 className="text-sm font-bold text-white tracking-tight truncate leading-tight">
+                CLINIQ Cloud HQ
+              </h1>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="text-[10px] font-bold text-indigo-400 bg-indigo-950/80 border border-indigo-700/50 px-1.5 py-0.2 rounded uppercase tracking-wider">
+                  Vendor HQ Admin
+                </span>
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white"
+            aria-label="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Global Network Health Pill */}
@@ -75,6 +96,7 @@ export const AdminShell: React.FC = () => {
               <NavLink
                 key={item.path}
                 to={item.path}
+                onClick={() => setMobileNavOpen(false)}
                 className={({ isActive }) =>
                   `flex items-center gap-3 px-3.5 py-3 rounded-xl text-sm font-semibold transition-all duration-150 ${
                     isActive
@@ -111,7 +133,7 @@ export const AdminShell: React.FC = () => {
                 HQ
               </div>
               <div className="overflow-hidden">
-                <p className="text-xs font-bold text-white truncate">Alex Mercer</p>
+                <p className="text-xs font-bold text-white truncate">{user?.full_name || 'Vendor Admin'}</p>
                 <p className="text-[10px] text-indigo-400 truncate font-medium">Enterprise Super Admin</p>
               </div>
             </div>
@@ -129,26 +151,34 @@ export const AdminShell: React.FC = () => {
       {/* Main Content Workspace */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden bg-slate-950">
         {/* Top Header */}
-        <header className="h-16 bg-slate-900 border-b border-slate-800 px-6 flex items-center justify-between z-10 flex-shrink-0">
+        <header className="h-16 bg-slate-900 border-b border-slate-800 px-4 lg:px-6 flex items-center justify-between gap-3 z-10 flex-shrink-0">
           <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="lg:hidden p-2 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-slate-300">
               <Database className="w-4 h-4 text-emerald-400" />
-              <span>PostgreSQL 18.4 (Port 5433)</span>
+              <span>Supabase PostgreSQL Cloud</span>
             </div>
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-slate-300">
+            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-bold text-slate-300">
               <HardDrive className="w-4 h-4 text-indigo-400" />
-              <span>Storage Free: 28.6 GB</span>
+              <span>Bucket: cliniq-documents</span>
             </div>
           </div>
 
           <div className="flex items-center gap-4 text-xs">
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-800/60 text-emerald-400 font-bold">
+            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-800/60 text-emerald-400 font-bold">
               <CheckCircle2 className="w-4 h-4" />
-              <span>Meta WhatsApp Webhook Online</span>
+              <span>Supabase Edge &amp; TLS Active</span>
             </div>
             <div className="text-right">
               <p className="font-bold text-white">Vendor HQ Control Center</p>
-              <p className="text-slate-500 font-medium">Session IP: 127.0.0.1 (Audited)</p>
+              <p className="text-slate-500 font-medium">Zero-Trust Audited Session</p>
             </div>
           </div>
         </header>

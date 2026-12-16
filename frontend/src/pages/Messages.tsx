@@ -69,7 +69,7 @@ export const MessagesPage: React.FC = () => {
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('+91');
   const [messageText, setMessageText] = useState(
-    'Hello, this is a message from Ponytail Dermatology Clinic regarding your consultation appointment.'
+    'Hello, this is a message from CLINIQ Clinic regarding your consultation appointment.'
   );
 
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -310,10 +310,10 @@ export const MessagesPage: React.FC = () => {
               {/* WhatsApp App Bar */}
               <div className="bg-[#075E54] text-white p-3 flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-bold text-xs">
-                  P
+                  C
                 </div>
                 <div>
-                  <h4 className="font-bold text-xs leading-tight">Ponytail Dermatology Clinic</h4>
+                  <h4 className="font-bold text-xs leading-tight">CLINIQ Clinic</h4>
                   <p className="text-[10px] text-green-200">Official Business Account</p>
                 </div>
               </div>

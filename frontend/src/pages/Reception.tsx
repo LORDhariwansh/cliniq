@@ -144,7 +144,12 @@ export const ReceptionPage: React.FC = () => {
     loadReference();
     fetchTodayAppointments();
     const interval = setInterval(fetchTodayAppointments, 8000);
-    return () => clearInterval(interval);
+    const handleSync = () => fetchTodayAppointments();
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('cliniq:realtime-sync', handleSync);
+    };
   }, [selectedDoctorId]);
 
   // Open modals via URL param

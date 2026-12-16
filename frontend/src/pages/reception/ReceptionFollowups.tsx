@@ -55,7 +55,7 @@ export const ReceptionFollowups: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({
           recipient_phone: item.phone,
-          message_text: `Hello ${item.patient_name}, you are due for your dermatology follow-up review (${item.diagnosis}) on ${item.due_date} at Ponytail Dermatology Clinic. Reply BOOK to schedule your slot.`,
+          message_text: `Hello ${item.patient_name}, you are due for your dermatology follow-up review (${item.diagnosis}) on ${item.due_date} at CLINIQ Clinic. Reply BOOK to schedule your slot.`,
         }),
       });
       setFollowups((prev) => prev.map((f) => (f.id === item.id ? { ...f, status: 'NOTIFIED' } : f)));

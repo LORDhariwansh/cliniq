@@ -29,30 +29,7 @@ export const AdminOverviewPage: React.FC = () => {
       const res = await apiRequest<AdminOverview>('/admin/overview');
       setData(res);
     } catch {
-      // Default telemetry fallback
-      setData({
-        total_clinics: 1,
-        active_installations: 1,
-        offline_installations: 0,
-        degraded_installations: 0,
-        version_distribution: { '1.0.0': 1 },
-        integration_health: {
-          whatsapp: 'OPERATIONAL',
-          whatsapp_phone_id: '1398694063317060',
-          sms: 'MOCK',
-          database: 'CONNECTED',
-          file_storage: 'HEALTHY',
-        },
-        backup_health: {
-          last_backup_time: new Date().toISOString(),
-          total_backups: 4,
-          status: 'HEALTHY',
-          auto_backup_interval: 'Daily at 02:00 AM',
-        },
-        pending_tickets_count: 1,
-        critical_tickets_count: 0,
-        recent_errors_count: 0,
-      });
+      setData(null);
     } finally {
       setIsLoading(false);
     }
@@ -148,65 +125,37 @@ export const AdminOverviewPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Fleet Installations Table */}
+      {/* Fleet Installations Summary Table */}
       <div className="bg-slate-900 rounded-3xl border border-slate-800 shadow-xl overflow-hidden">
         <div className="p-6 border-b border-slate-800 flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-bold text-white">Registered Clinic Installations</h2>
-            <p className="text-xs text-slate-400">Desktop client machines reporting via local heartbeat.</p>
+            <h2 className="text-lg font-bold text-white">Clinic Tenant Schema Distribution</h2>
+            <p className="text-xs text-slate-400">Aggregated operational metadata from saas_clinic_registry (zero PHI stored centrally).</p>
           </div>
           <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-800 text-slate-300">
-            Version 1.0.0
+            {data ? `${data.total_clinics} Clinic(s)` : 'Awaiting Telemetry'}
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-950/60 text-slate-400 font-semibold text-xs border-b border-slate-800">
-              <tr>
-                <th className="py-3 px-5">Installation ID</th>
-                <th className="py-3 px-5">Clinic Name</th>
-                <th className="py-3 px-5">Host Machine</th>
-                <th className="py-3 px-5">Database & Storage</th>
-                <th className="py-3 px-5">License Type</th>
-                <th className="py-3 px-5">Status</th>
-                <th className="py-3 px-5 text-right">Heartbeat</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800 text-slate-300">
-              <tr className="hover:bg-slate-800/40 transition-colors">
-                <td className="py-4 px-5 font-mono text-xs text-indigo-400 font-bold">
-                  INST-MUM-001
-                </td>
-                <td className="py-4 px-5">
-                  <p className="font-bold text-white">Ponytail Dermatology Clinic</p>
-                  <p className="text-xs text-slate-400">Suite 101, Medical Enclave, Mumbai</p>
-                </td>
-                <td className="py-4 px-5">
-                  <p className="font-medium text-white">DESKTOP-DERM-MUMBAI</p>
-                  <p className="text-xs text-slate-400">Windows 11 Pro 64-bit</p>
-                </td>
-                <td className="py-4 px-5">
-                  <p className="text-xs font-semibold text-emerald-400">PostgreSQL 18.4 (Port 5433)</p>
-                  <p className="text-xs text-slate-400">Disk Free: 28.6 GB</p>
-                </td>
-                <td className="py-4 px-5">
-                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-purple-950 text-purple-300 border border-purple-800">
-                    ENTERPRISE_PILOT
-                  </span>
-                </td>
-                <td className="py-4 px-5">
-                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-950 text-emerald-400 border border-emerald-800 flex items-center gap-1.5 w-max">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    ONLINE
-                  </span>
-                </td>
-                <td className="py-4 px-5 text-right text-xs text-slate-400 font-medium">
-                  Just now (0s)
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <div className="p-6 text-sm text-slate-300">
+          {!data ? (
+            <p className="text-slate-400 text-xs">
+              Sign in with a verified Vendor Admin account to view live clinic registry telemetry.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              {Object.entries(data.version_distribution || {}).map(([ver, cnt]) => (
+                <div key={ver} className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
+                  <p className="text-slate-400 font-semibold">Schema / App Build</p>
+                  <p className="text-base font-extrabold text-indigo-300 mt-1">{ver}</p>
+                  <p className="text-emerald-400 font-semibold mt-1">{cnt} Registered Clinic(s)</p>
+                </div>
+              ))}
+              {Object.keys(data.version_distribution || {}).length === 0 && (
+                <p className="text-slate-400">No clinic tenants registered yet.</p>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -214,29 +163,35 @@ export const AdminOverviewPage: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Database Replica</span>
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Database Engine</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           </div>
-          <p className="text-lg font-bold text-white">PostgreSQL 18.4</p>
-          <p className="text-xs text-slate-400 mt-1">Host: 127.0.0.1:5433 • Max connections: 100 • Latency: 1.2ms</p>
+          <p className="text-lg font-bold text-white">Supabase PostgreSQL</p>
+          <p className="text-xs text-slate-400 mt-1">
+            Status: {data?.integration_health?.database || 'Checking...'} • Multi-tenant BYOS isolation
+          </p>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
           <div className="flex items-center justify-between mb-3">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">WhatsApp Cloud API</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <CheckCircle2 className="w-4 h-4 text-teal-400" />
           </div>
-          <p className="text-lg font-bold text-white">Meta Graph API v21.0</p>
-          <p className="text-xs text-slate-400 mt-1">Phone ID: 1398694063317060 • Webhook: 200 OK</p>
+          <p className="text-lg font-bold text-white">Meta Graph API + Central Router</p>
+          <p className="text-xs text-slate-400 mt-1">
+            Status: {data?.integration_health?.whatsapp || 'NEEDS_ATTENTION'}
+          </p>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Automated Daily Backup</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Backups &amp; Recovery</span>
+            <CheckCircle2 className="w-4 h-4 text-indigo-400" />
           </div>
-          <p className="text-lg font-bold text-white">Daily 02:00 AM Cron</p>
-          <p className="text-xs text-slate-400 mt-1">Target: Local disk + secondary cold archive • Encrypted</p>
+          <p className="text-lg font-bold text-white">{data?.backup_health?.status || 'CLOUD_MANAGED'}</p>
+          <p className="text-xs text-slate-400 mt-1">
+            {data?.backup_health?.auto_backup_interval || 'Supabase managed backup + SQL export'}
+          </p>
         </div>
       </div>
     </div>

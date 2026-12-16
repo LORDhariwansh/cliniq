@@ -132,7 +132,19 @@ export const ReceptionDashboard: React.FC = () => {
   useEffect(() => {
     loadDashboardData();
     const timer = setInterval(loadDashboardData, 15000);
-    return () => clearInterval(timer);
+    const handleSync = (e: Event) => {
+      const tbl = (e as CustomEvent)?.detail?.table;
+      if (!tbl || tbl === '*' || tbl === 'appointments' || tbl === 'patients') {
+        loadDashboardData();
+      }
+    };
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    window.addEventListener('cliniq:reconnected', loadDashboardData);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('cliniq:realtime-sync', handleSync);
+      window.removeEventListener('cliniq:reconnected', loadDashboardData);
+    };
   }, []);
 
   const handleUpdateStatus = async (appointmentId: string, newStatus: string, label?: string) => {

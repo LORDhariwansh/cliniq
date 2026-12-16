@@ -78,7 +78,7 @@ export const ReportsPage: React.FC = () => {
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Ponytail_Clinic_Financial_Report_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `CLINIQ_Financial_Report_${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

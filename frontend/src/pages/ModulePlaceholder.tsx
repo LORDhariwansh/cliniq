@@ -56,11 +56,11 @@ export const ModulePlaceholder: React.FC<ModulePlaceholderProps> = ({
       <div className="p-4 rounded-xl bg-slate-900 text-slate-300 border border-slate-800 flex items-center justify-between text-xs font-mono">
         <div className="flex items-center gap-3">
           <Database className="w-4 h-4 text-sky-400" />
-          <span>Local PostgreSQL Cluster: Port 5433 | ACID Transaction Protection Active</span>
+          <span>Supabase Cloud PostgreSQL | Atomic RPC &amp; RLS Protection Active</span>
         </div>
         <div className="flex items-center gap-1.5 text-emerald-400">
           <ShieldCheck className="w-4 h-4" />
-          <span>Offline Durable</span>
+          <span>Cloud Synced</span>
         </div>
       </div>
     </div>

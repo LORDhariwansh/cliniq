@@ -119,6 +119,15 @@ export const BillingPage: React.FC = () => {
     fetchInvoices();
     fetchDailySummary();
     fetchPatients();
+    const handleSync = (e: Event) => {
+      const tbl = (e as CustomEvent)?.detail?.table;
+      if (!tbl || tbl === '*' || tbl === 'invoices' || tbl === 'payments') {
+        fetchInvoices();
+        fetchDailySummary();
+      }
+    };
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    return () => window.removeEventListener('cliniq:realtime-sync', handleSync);
   }, []);
 
   const fetchPatients = async () => {

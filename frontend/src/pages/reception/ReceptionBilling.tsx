@@ -91,6 +91,15 @@ export const ReceptionBilling: React.FC = () => {
     } else {
       loadRecentInvoices();
     }
+
+    const handleSync = (e: Event) => {
+      const tbl = (e as CustomEvent)?.detail?.table;
+      if (!tbl || tbl === '*' || tbl === 'invoices' || tbl === 'payments') {
+        loadRecentInvoices(patientParam || undefined);
+      }
+    };
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    return () => window.removeEventListener('cliniq:realtime-sync', handleSync);
   }, [patientParam]);
 
   useEffect(() => {

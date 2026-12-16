@@ -20,7 +20,7 @@ import { useStatus } from '../../context/StatusContext';
 export const TopNav: React.FC = () => {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
-  const { isOnline, isServerReachable, isDbConnected } = useStatus();
+  const { isOnline, isServerReachable, isDbConnected, connectionLabel } = useStatus();
   const [searchQuery, setSearchQuery] = useState('');
   const [showNotifications, setShowNotifications] = useState(false);
   const [showQuickMenu, setShowQuickMenu] = useState(false);
@@ -124,24 +124,24 @@ export const TopNav: React.FC = () => {
           )}
         </div>
 
-        {/* Online / Offline Indicator */}
+        {/* Network / Cloud Status Indicator */}
         <div
           className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border transition-colors ${
-            isOnline
+            isOnline && isServerReachable
               ? 'bg-green-50 border-green-200 text-green-700'
-              : 'bg-amber-50 border-amber-200 text-amber-700'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
           }`}
-          title={isOnline ? 'Online - Cloud services active' : 'Offline Mode - Data stored locally'}
+          title={connectionLabel}
         >
-          {isOnline ? (
+          {isOnline && isServerReachable ? (
             <>
               <Wifi className="w-3.5 h-3.5 text-green-600" />
-              <span className="hidden md:inline">Online</span>
+              <span className="hidden md:inline">{connectionLabel}</span>
             </>
           ) : (
             <>
-              <WifiOff className="w-3.5 h-3.5 text-amber-600" />
-              <span className="hidden md:inline">Offline</span>
+              <WifiOff className="w-3.5 h-3.5 text-rose-600" />
+              <span className="hidden md:inline">Disconnected</span>
             </>
           )}
         </div>

@@ -46,18 +46,6 @@ export const AdminLogin: React.FC = () => {
     }
   };
 
-  const fillSuperAdmin = () => {
-    setUsername('vendor.admin');
-    setPassword('vendor123');
-    setError(null);
-  };
-
-  const fillSupport = () => {
-    setUsername('vendor.support');
-    setPassword('support123');
-    setError(null);
-  };
-
   return (
     <div className="min-h-screen w-screen flex bg-slate-900 text-slate-100">
       {/* Left Visual Brand Column */}
@@ -71,7 +59,7 @@ export const AdminLogin: React.FC = () => {
               <Terminal className="w-6 h-6 text-white" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-white tracking-tight">Ponytail Technologies</h1>
+              <h1 className="text-xl font-bold text-white tracking-tight">CLINIQ Cloud HQ</h1>
               <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wider">Vendor Management HQ</p>
             </div>
           </div>
@@ -127,23 +115,7 @@ export const AdminLogin: React.FC = () => {
               <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-900/60 text-indigo-300 border border-indigo-700/50">
                 HQ Super Admin Portal
               </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={fillSuperAdmin}
-                  className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 underline"
-                >
-                  Admin
-                </button>
-                <span className="text-slate-600">|</span>
-                <button
-                  type="button"
-                  onClick={fillSupport}
-                  className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 underline"
-                >
-                  Support
-                </button>
-              </div>
+              <span className="text-[11px] font-semibold text-slate-400">Restricted Access</span>
             </div>
             <h3 className="text-2xl font-bold text-white mt-3">Vendor Team Login</h3>
             <p className="text-slate-400 text-sm mt-1">

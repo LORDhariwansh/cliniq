@@ -142,6 +142,14 @@ export const AppointmentsPage: React.FC = () => {
 
   useEffect(() => {
     fetchAppointments();
+    const handleSync = (e: Event) => {
+      const tbl = (e as CustomEvent)?.detail?.table;
+      if (!tbl || tbl === '*' || tbl === 'appointments' || tbl === 'patients') {
+        fetchAppointments();
+      }
+    };
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    return () => window.removeEventListener('cliniq:realtime-sync', handleSync);
   }, [selectedDate, selectedDoctorId, selectedStatus]);
 
   const searchPatientsForBooking = async (query: string) => {

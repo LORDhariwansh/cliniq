@@ -11,13 +11,13 @@ import { apiRequest } from '../../lib/api';
 
 const TEMPLATE_PRESETS: Record<string, (name: string) => string> = {
   appointment_reminder: (name) =>
-    `Hello ${name || 'Patient'}, reminder for your appointment at Ponytail Dermatology Clinic today. Reply STOP to opt out.`,
+    `Hello ${name || 'Patient'}, reminder for your appointment at CLINIQ Clinic today. Reply STOP to opt out.`,
   booking_confirmation: (name) =>
-    `Hello ${name || 'Patient'}, your consultation booking at Ponytail Dermatology Clinic is confirmed. Please arrive 10 minutes early.`,
+    `Hello ${name || 'Patient'}, your consultation booking at CLINIQ Clinic is confirmed. Please arrive 10 minutes early.`,
   followup_reminder: (name) =>
-    `Hello ${name || 'Patient'}, you are due for your dermatology follow-up review at Ponytail Dermatology Clinic. Reply here to book a slot.`,
+    `Hello ${name || 'Patient'}, you are due for your follow-up review at CLINIQ Clinic. Reply here to book a slot.`,
   rx_ready: (name) =>
-    `Hello ${name || 'Patient'}, your digital prescription from Ponytail Dermatology Clinic is ready. Please contact reception for any questions.`,
+    `Hello ${name || 'Patient'}, your digital prescription from CLINIQ Clinic is ready. Please contact reception for any questions.`,
 };
 
 export const ReceptionWhatsApp: React.FC = () => {

@@ -4,5 +4,5 @@
 fn main() {
     tauri::Builder::default()
         .run(tauri::generate_context!())
-        .expect("error while running Ponytail Dermatology Clinic application");
+        .expect("error while running CLINIQ – Clinic Management System");
 }

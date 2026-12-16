@@ -119,7 +119,19 @@ export const DoctorHome: React.FC = () => {
   useEffect(() => {
     fetchQueue();
     const timer = setInterval(fetchQueue, 15000);
-    return () => clearInterval(timer);
+    const handleSync = (e: Event) => {
+      const tbl = (e as CustomEvent)?.detail?.table;
+      if (!tbl || tbl === '*' || tbl === 'appointments' || tbl === 'prescriptions' || tbl === 'patients') {
+        fetchQueue();
+      }
+    };
+    window.addEventListener('cliniq:realtime-sync', handleSync);
+    window.addEventListener('cliniq:reconnected', fetchQueue);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('cliniq:realtime-sync', handleSync);
+      window.removeEventListener('cliniq:reconnected', fetchQueue);
+    };
   }, []);
 
   const handleStartConsultation = async (item: PatientQueueItem) => {
@@ -175,7 +187,7 @@ export const DoctorHome: React.FC = () => {
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-50 border border-teal-200 text-teal-800 text-xs font-bold mb-3">
             <Sparkles className="w-3.5 h-3.5 text-teal-600" />
-            <span>Consultation Suite #1 • Ponytail Dermatology</span>
+            <span>Consultation Suite #1 • CLINIQ Clinical Suite</span>
           </div>
           <h1 className="text-3xl font-extrabold text-[#20243A] tracking-tight">
             Good morning, Dr. Sarah Jenkins
