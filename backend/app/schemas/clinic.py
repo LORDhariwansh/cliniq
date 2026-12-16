@@ -1,6 +1,6 @@
 from typing import Optional, Dict, Any, List
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 
 class ClinicBase(BaseModel):
@@ -54,6 +54,20 @@ class ClinicSettingsSchema(BaseModel):
     invoice_footer: Optional[str] = None
     payment_methods: List[str] = ["Cash", "UPI", "Card", "Bank Transfer"]
     print_format: str = "A4"
+    google_maps_url: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    emergency_instructions: Optional[str] = None
+    parking_info: Optional[str] = None
+    home_consultation_available: bool = False
+    lab_test_info: Optional[str] = None
+    departments: List[str] = ["Dermatology", "Trichology", "Cosmetology & Lasers"]
+
+    @field_validator("departments", mode="before")
+    @classmethod
+    def default_departments_if_none(cls, v: Any) -> List[str]:
+        if v is None:
+            return ["Dermatology", "Trichology", "Cosmetology & Lasers"]
+        return v
 
 
 class ClinicResponse(ClinicBase):
@@ -67,6 +81,7 @@ class DoctorBase(BaseModel):
     full_name: str
     qualification: str = "MBBS, MD (Dermatology)"
     specialization: str = "Dermatologist & Cosmetologist"
+    department: str = "Dermatology"
     registration_number: str
     phone: Optional[str] = None
     email: Optional[str] = None

@@ -2,30 +2,95 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { StatusProvider } from './context/StatusContext';
+
+// Existing App Shell & Pages (Preserved for compatibility)
 import { AppShell } from './components/layout/AppShell';
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
-import { ModulePlaceholder } from './pages/ModulePlaceholder';
+import { ReceptionPage } from './pages/Reception';
+import { SettingsPage } from './pages/Settings';
+import { PatientsPage } from './pages/Patients';
+import { AppointmentsPage } from './pages/Appointments';
+import { ConsultationsPage } from './pages/Consultations';
+import { PhotographyPage } from './pages/Photography';
+import { PrescriptionsPage } from './pages/Prescriptions';
+import { BillingPage } from './pages/Billing';
+import { ProceduresPage } from './pages/Procedures';
+import { InventoryPage } from './pages/Inventory';
+import { MessagesPage } from './pages/Messages';
+import { ReportsPage } from './pages/Reports';
+import { DocumentsPage } from './pages/Documents';
+import { WhatsAppAIAssistantPage } from './pages/WhatsAppAIAssistant';
 
-const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { isAuthenticated, isLoading } = useAuth();
+// Three Role-Specific Logins
+import { ReceptionLogin } from './pages/reception/ReceptionLogin';
+import { DoctorLogin } from './pages/doctor/DoctorLogin';
+import { AdminLogin } from './pages/admin/AdminLogin';
 
-  if (isLoading) {
-    return (
-      <div className="h-screen w-screen flex items-center justify-center bg-slate-900 text-slate-300">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-2 border-sky-500 border-t-transparent rounded-full animate-spin" />
-          <p className="text-xs font-mono">Initializing Ponytail Clinic EMR...</p>
-        </div>
-      </div>
-    );
-  }
+// Three Role-Specific Shells
+import { ReceptionShell } from './components/layout/ReceptionShell';
+import { DoctorShell } from './components/layout/DoctorShell';
+import { AdminShell } from './components/layout/AdminShell';
 
-  if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
-  }
+// Receptionist Specific Pages
+import { ReceptionDashboard } from './pages/reception/ReceptionDashboard';
+import { ReceptionBilling } from './pages/reception/ReceptionBilling';
+import { ReceptionFollowups } from './pages/reception/ReceptionFollowups';
+import { ReceptionWhatsApp } from './pages/reception/ReceptionWhatsApp';
 
+// Doctor Specific Pages
+import { DoctorHome } from './pages/doctor/DoctorHome';
+import { DoctorConsultation } from './pages/doctor/DoctorConsultation';
+
+// Vendor Super Admin Pages
+import { AdminOverviewPage } from './pages/admin/AdminOverview';
+import { AdminClinicsPage } from './pages/admin/AdminClinics';
+import { AdminMonitoringPage } from './pages/admin/AdminMonitoring';
+import { AdminTicketsPage } from './pages/admin/AdminTickets';
+import { AdminSupportPage } from './pages/admin/AdminSupport';
+import { AdminUsersPage } from './pages/admin/AdminUsers';
+
+// Role Protected Route Guards
+const ReceptionGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, isLoading, userType } = useAuth();
+  if (isLoading) return <LoadingScreen message="Accessing Reception Desk..." />;
+  if (!isAuthenticated || userType !== 'CLINIC') return <Navigate to="/reception/login" replace />;
   return <>{children}</>;
+};
+
+const DoctorGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, isLoading, userType, hasRole } = useAuth();
+  if (isLoading) return <LoadingScreen message="Opening Doctor Consultation Suite..." />;
+  if (!isAuthenticated || userType !== 'CLINIC') return <Navigate to="/doctor/login" replace />;
+  if (!hasRole('DOCTOR') && !hasRole('ADMIN')) return <Navigate to="/reception/dashboard" replace />;
+  return <>{children}</>;
+};
+
+const VendorGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, isLoading, userType } = useAuth();
+  if (isLoading) return <LoadingScreen message="Connecting to Vendor HQ Network..." />;
+  if (!isAuthenticated || userType !== 'VENDOR') return <Navigate to="/admin/login" replace />;
+  return <>{children}</>;
+};
+
+const LoadingScreen: React.FC<{ message: string }> = ({ message }) => (
+  <div className="h-screen w-screen flex items-center justify-center bg-[#F7F8FC] text-slate-700">
+    <div className="flex flex-col items-center gap-3">
+      <div className="w-9 h-9 border-3 border-teal-600 border-t-transparent rounded-full animate-spin" />
+      <p className="text-xs font-semibold text-slate-500">{message}</p>
+    </div>
+  </div>
+);
+
+// Intelligent Root Dispatcher
+const RootDispatcher: React.FC = () => {
+  const { isAuthenticated, isLoading, userType, portal, hasRole } = useAuth();
+  if (isLoading) return <LoadingScreen message="Loading Ponytail Clinic..." />;
+  if (!isAuthenticated) return <Navigate to="/reception/login" replace />;
+
+  if (userType === 'VENDOR') return <Navigate to="/admin/overview" replace />;
+  if (portal === 'DOCTOR' || hasRole('DOCTOR')) return <Navigate to="/doctor/dashboard" replace />;
+  return <Navigate to="/reception/dashboard" replace />;
 };
 
 export const App: React.FC = () => {
@@ -34,267 +99,102 @@ export const App: React.FC = () => {
       <StatusProvider>
         <AuthProvider>
           <Routes>
-            <Route path="/login" element={<Login />} />
+            {/* Root Intelligent Redirection */}
+            <Route path="/" element={<RootDispatcher />} />
 
+            {/* 1. SEPARATE ROLE LOGINS */}
+            <Route path="/reception/login" element={<ReceptionLogin />} />
+            <Route path="/doctor/login" element={<DoctorLogin />} />
+            <Route path="/admin/login" element={<AdminLogin />} />
+            <Route path="/login" element={<Navigate to="/reception/login" replace />} />
+
+            {/* 2. RECEPTIONIST DASHBOARD ROUTE TREE (/reception/*) */}
             <Route
-              path="/"
+              path="/reception"
               element={
-                <ProtectedRoute>
-                  <AppShell />
-                </ProtectedRoute>
+                <ReceptionGuard>
+                  <ReceptionShell />
+                </ReceptionGuard>
               }
             >
-              <Route index element={<Navigate to="/dashboard" replace />} />
-              <Route path="dashboard" element={<Dashboard />} />
-
-              <Route
-                path="patients"
-                element={
-                  <ModulePlaceholder
-                    title="Patient Registration & Timeline Management"
-                    moduleNumber={4}
-                    description="Comprehensive patient profiles, automated PT-ID numbering, dermatology skin histories, allergy logging, and audit history."
-                    features={[
-                      'Unique Automated Patient ID Generation',
-                      'Multi-field Fast Search (Name, Phone, ID, Alternate Phone)',
-                      'Dermatology Complaint & Fitzpatrick Phototype Capture',
-                      'Duplicate Patient Detection & Audited Merge Tool',
-                      'Unified Patient Timeline (Past encounters, prescriptions, invoices)',
-                      'Configurable Allergy & Medical History Registry',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="appointments"
-                element={
-                  <ModulePlaceholder
-                    title="Appointment Scheduling & Doctor Availability"
-                    moduleNumber={5}
-                    description="Day, week, and month calendars, doctor availability rules, break times, and double-booking prevention."
-                    features={[
-                      'Interactive Day, Week, and Month View Scheduling',
-                      'Doctor-wise and Room-wise Slot Management',
-                      'Accidental Double-Booking Prevention with Audit Overrides',
-                      'Configurable Appointment Types (Consultation, Procedure, Follow-up)',
-                      'Automated WhatsApp/SMS Confirmation Event Triggers',
-                      'Holiday and Emergency Blocking Calendar',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="queue"
-                element={
-                  <ModulePlaceholder
-                    title="Clinic Waiting Queue & Fast Check-In"
-                    moduleNumber={5}
-                    description="Low-click front-desk reception queue, token numbering, waiting duration tracking, and status transitions."
-                    features={[
-                      'Real-Time Reception Token Allocation',
-                      'Status Progression (Booked -> Arrived -> Waiting -> In Consultation -> Completed)',
-                      'Patient Wait Time Monitoring with Alerts',
-                      'One-Click Walk-In Patient Registration',
-                      'Instant Consultation Call-In Trigger',
-                      'Queue Statistics for Front Desk Efficiency',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="consultations"
-                element={
-                  <ModulePlaceholder
-                    title="Dermatology Consultation & Clinical EMR"
-                    moduleNumber={6}
-                    description="Structured dermatological examination, visual interactive body maps, diagnosis library, and clinical templates."
-                    features={[
-                      'Structured 16-Point Dermatology Clinical Encounter Sheet',
-                      'Visual Body Maps (Face, Scalp, Front/Back Trunk, Limbs)',
-                      'Primary and Secondary Lesion Morphology Categorization',
-                      'Searchable Diagnosis Catalogue (ICD-10 / Dermatology Standards)',
-                      'Clinical Templates (Acne, Eczema, Psoriasis, Alopecia, Melasma)',
-                      'Historical Visit Retrieval with One Click',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="prescriptions"
-                element={
-                  <ModulePlaceholder
-                    title="Digital Prescription Builder & Multilingual Print"
-                    moduleNumber={8}
-                    description="Keyboard-friendly dosage input, medicine catalogue, food instructions, and professional clinic-branded PDF printing."
-                    features={[
-                      'High-Speed Keyboard-Friendly Dosage Form & Frequency Entry',
-                      'Dermatological Topicals & Systemics Master Catalogue',
-                      'Reusable Prescription Templates for Frequent Regimens',
-                      'Clinic-Branded A4 & Thermal PDF Generation (ReportLab)',
-                      'Multilingual Instructions (English, Hindi, Marathi)',
-                      'Direct Link to Clinic Pharmacy for Dispensing',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="procedures"
-                element={
-                  <ModulePlaceholder
-                    title="Cosmetic Procedures & Session Records"
-                    moduleNumber={10}
-                    description="Dedicated catalogue for dermatological & laser procedures, session tracking, informed consents, and aftercare."
-                    features={[
-                      'Configurable Cosmetic Procedure Catalogue with Default Pricing',
-                      'Session Execution Logs with Doctor & Machine Details',
-                      'Procedure-Specific Informed Consent Documentation',
-                      'Pre-Procedure & Post-Procedure Aftercare Instructions',
-                      'Seamless Integration with Clinic Invoicing',
-                      'Session-wise Clinical Photography Association',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="packages"
-                element={
-                  <ModulePlaceholder
-                    title="Treatment Packages & Multi-Session Tracking"
-                    moduleNumber={10}
-                    description="Package sales, validity management, session deduction protection, and remaining balance tracking."
-                    features={[
-                      'Multi-Session Treatment Package Definitions (e.g. Laser Hair Reduction 6 Sessions)',
-                      'Contract Assignment to Patient Accounts',
-                      'Transaction-Safe Session Deductions (Duplicate Prevention)',
-                      'Package Expiry Date Enforcement & Extensions',
-                      'Remaining Session Balance Ledger',
-                      'Audit Trail of Package Consumptions and Cancellations',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="billing"
-                element={
-                  <ModulePlaceholder
-                    title="Billing, Multi-Mode Payments & Receipts"
-                    moduleNumber={9}
-                    description="Sequential invoice generation, Cash/UPI/Card split payments, patient ledger, thermal receipt printing, and GST reports."
-                    features={[
-                      'Sequential Clinic Invoice Numbering (INV-YYYY-XXXX)',
-                      'Itemized Aggregation (Consultation + Procedures + Pharmacy)',
-                      'Split & Advance Payments (Cash, UPI, Credit Card, Bank Transfer)',
-                      'Patient Financial Ledger & Outstanding Balance Tracking',
-                      'Thermal 80mm & A4 Formal Tax Invoice Print Formats',
-                      'Audited Adjustment & Reversal Workflow (No Silent Deletions)',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="pharmacy"
-                element={
-                  <ModulePlaceholder
-                    title="Pharmacy & Batch-Wise Inventory Management"
-                    moduleNumber={11}
-                    description="Medicine master, supplier purchase orders, batch-level stock, expiry monitoring, and transaction-safe sales deduction."
-                    features={[
-                      'Batch-Wise Stock Tracking with Manufacturing & Expiry Dates',
-                      'Automated Near-Expiry & Low-Stock Alerts',
-                      'Supplier Purchase Invoices & Stock Inward Entry',
-                      'Transaction-Safe Pharmacy Dispensing (No Double-Deduction)',
-                      'Stock Movement Ledger (Purchases, Sales, Returns, Adjustments)',
-                      'HSN & GST Wise Pharmacy Tax Breakdown',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="messages"
-                element={
-                  <ModulePlaceholder
-                    title="WhatsApp Cloud API & SMS Automation Engine"
-                    moduleNumber={12}
-                    description="Official Meta WhatsApp Cloud API integration, SMS gateway, offline durable job queue, and consent management."
-                    features={[
-                      'Official Meta WhatsApp Cloud API (WABA) Integration',
-                      'Central Notification Event Dispatcher (Appointments, Receipts, Reminders)',
-                      'Offline-First Durable Job Queue (Automatic retry on network restore)',
-                      'Strict Patient Communication Consent & Opt-Out Handling',
-                      'Delivery Status Webhook Tracking (Queued, Sent, Delivered, Read)',
-                      'Zero Sensitive Medical Data in Outbound Notifications',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="reports"
-                element={
-                  <ModulePlaceholder
-                    title="Financial, Clinical & Pharmacy Analytics"
-                    moduleNumber={16}
-                    description="Revenue breakdowns, daily collections, doctor-wise revenue, stock valuation, and Excel/PDF report exports."
-                    features={[
-                      'Daily, Weekly, and Monthly Financial Collection Ledgers',
-                      'Consultation vs Procedure vs Pharmacy Revenue Breakdown',
-                      'Payment Method Distribution (UPI vs Cash vs Card)',
-                      'Doctor-wise Workload & Revenue Performance',
-                      'Pharmacy Stock Valuation & Expiry Forecasts',
-                      'Excel (XLSX) and PDF Export for Clinic Accountants',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="documents"
-                element={
-                  <ModulePlaceholder
-                    title="Protected File & Clinical Document Management"
-                    moduleNumber={17}
-                    description="Local Windows filesystem storage for clinical photographs, scanned lab reports, and signed consent attachments."
-                    features={[
-                      'Protected Local Windows Storage (Outside Relational DB)',
-                      'Category-Based Indexing (Lab Reports, Scans, Consents, Case Sheets)',
-                      'Authenticated Backend Previews (No Arbitrary File Disclosure)',
-                      'File Extension & MIME-Type Security Enforcement',
-                      'Association with Encounters and Patient Timelines',
-                      'Included in Automated Local Backup Bundles',
-                    ]}
-                  />
-                }
-              />
-
-              <Route
-                path="settings"
-                element={
-                  <ModulePlaceholder
-                    title="Clinic Settings & User Administration"
-                    moduleNumber={2}
-                    description="Clinic branding, consultation fees, invoice prefixes, working hours, doctor management, and user permissions."
-                    features={[
-                      'Clinic Profile, Logo, Address, and Registration/Tax ID',
-                      'Default Consultation & Follow-up Fees Configuration',
-                      'Sequential Document Number Prefixes (PT, INV, RX, REC)',
-                      'Clinic Working Hours & Weekly Holidays Calendar',
-                      'Consultant Doctors & Clinical Rooms Configuration',
-                      'User Role-Based Access Control (RBAC) & PIN Security',
-                    ]}
-                  />
-                }
-              />
+              <Route index element={<Navigate to="/reception/dashboard" replace />} />
+              <Route path="dashboard" element={<ReceptionDashboard />} />
+              <Route path="queue" element={<ReceptionDashboard />} />
+              <Route path="register" element={<ReceptionDashboard />} />
+              <Route path="appointments" element={<AppointmentsPage />} />
+              <Route path="patients" element={<PatientsPage />} />
+              <Route path="billing" element={<ReceptionBilling />} />
+              <Route path="followups" element={<ReceptionFollowups />} />
+              <Route path="whatsapp" element={<ReceptionWhatsApp />} />
+              <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
             </Route>
 
+            {/* 3. DOCTOR DASHBOARD ROUTE TREE (/doctor/*) */}
+            <Route
+              path="/doctor"
+              element={
+                <DoctorGuard>
+                  <DoctorShell />
+                </DoctorGuard>
+              }
+            >
+              <Route index element={<Navigate to="/doctor/dashboard" replace />} />
+              <Route path="dashboard" element={<DoctorHome />} />
+              <Route path="queue" element={<DoctorHome />} />
+              <Route path="consultation" element={<DoctorConsultation />} />
+              <Route path="prescriptions" element={<PrescriptionsPage />} />
+              <Route path="photography" element={<PhotographyPage />} />
+              <Route path="procedures" element={<ProceduresPage />} />
+              <Route path="patients" element={<PatientsPage />} />
+              <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
+              <Route path="settings" element={<SettingsPage />} />
+            </Route>
+
+            {/* 4. VENDOR SUPER ADMIN ROUTE TREE (/admin/*) */}
+            <Route
+              path="/admin"
+              element={
+                <VendorGuard>
+                  <AdminShell />
+                </VendorGuard>
+              }
+            >
+              <Route index element={<Navigate to="/admin/overview" replace />} />
+              <Route path="overview" element={<AdminOverviewPage />} />
+              <Route path="clinics" element={<AdminClinicsPage />} />
+              <Route path="monitoring" element={<AdminMonitoringPage />} />
+              <Route path="tickets" element={<AdminTicketsPage />} />
+              <Route path="support" element={<AdminSupportPage />} />
+              <Route path="users" element={<AdminUsersPage />} />
+            </Route>
+
+            {/* 5. LEGACY BACKWARD COMPATIBLE CLINIC ROUTES */}
+            <Route
+              path="/legacy"
+              element={
+                <ReceptionGuard>
+                  <AppShell />
+                </ReceptionGuard>
+              }
+            >
+              <Route path="dashboard" element={<Dashboard />} />
+              <Route path="reception" element={<ReceptionPage />} />
+              <Route path="patients" element={<PatientsPage />} />
+              <Route path="appointments" element={<AppointmentsPage />} />
+              <Route path="consultations" element={<DoctorGuard><ConsultationsPage /></DoctorGuard>} />
+              <Route path="photography" element={<DoctorGuard><PhotographyPage /></DoctorGuard>} />
+              <Route path="prescriptions" element={<DoctorGuard><PrescriptionsPage /></DoctorGuard>} />
+              <Route path="procedures" element={<DoctorGuard><ProceduresPage /></DoctorGuard>} />
+              <Route path="billing" element={<BillingPage />} />
+              <Route path="pharmacy" element={<InventoryPage />} />
+              <Route path="messages" element={<MessagesPage />} />
+              <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
+              <Route path="reports" element={<DoctorGuard><ReportsPage /></DoctorGuard>} />
+              <Route path="documents" element={<DocumentsPage />} />
+              <Route path="settings" element={<DoctorGuard><SettingsPage /></DoctorGuard>} />
+            </Route>
+
+            {/* Catch-All */}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </AuthProvider>

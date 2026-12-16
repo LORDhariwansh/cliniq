@@ -45,7 +45,15 @@ def create_user(
     existing = db.query(User).filter(User.username == user_data.username).first()
     if existing:
         raise HTTPException(status_code=400, detail="Username already in use")
-    
+
+    if len(user_data.password or "") < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters long")
+
+    # Prevent non-superuser clinic admins from escalating accounts to superuser
+    allow_superuser = bool(user_data.is_superuser and current_user.is_superuser)
+    if user_data.is_superuser and not current_user.is_superuser:
+        raise HTTPException(status_code=403, detail="Only an existing superuser may grant superuser privileges")
+
     hashed_pwd = get_password_hash(user_data.password)
     pin_hash = get_password_hash(user_data.quick_pin) if user_data.quick_pin else None
 
@@ -58,7 +66,7 @@ def create_user(
         hashed_password=hashed_pwd,
         quick_pin_hash=pin_hash,
         is_active=user_data.is_active,
-        is_superuser=user_data.is_superuser
+        is_superuser=allow_superuser
     )
 
     if user_data.roles:

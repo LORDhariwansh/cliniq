@@ -15,3 +15,14 @@ def initialize_database():
 def client():
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(scope="module")
+def auth_headers(client):
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "admin123"}
+    )
+    token = login_res.json()["token"]["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+

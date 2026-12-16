@@ -86,7 +86,15 @@ def list_doctors(current_user: User = Depends(get_current_user), db: Session = D
         Doctor.clinic_id == current_user.clinic_id,
         Doctor.is_deleted == False
     ).all()
-    return doctors
+    is_admin = current_user.is_superuser or any(r.name.upper() == "ADMIN" for r in current_user.roles)
+    if is_admin:
+        return doctors
+    masked = []
+    for d in doctors:
+        item = DoctorResponse.model_validate(d)
+        item.user_id = None
+        masked.append(item)
+    return masked
 
 
 @router.post("/doctors", response_model=DoctorResponse, summary="Add Doctor")
@@ -95,6 +103,15 @@ def create_doctor(
     current_user: User = Depends(require_role("ADMIN")),
     db: Session = Depends(get_db)
 ):
+    if doctor_data.user_id is not None:
+        from app.models.user import User as ClinicUser
+        linked_user = db.query(ClinicUser).filter(
+            ClinicUser.id == doctor_data.user_id,
+            ClinicUser.clinic_id == current_user.clinic_id,
+            ClinicUser.is_deleted == False,
+        ).first()
+        if not linked_user:
+            raise HTTPException(status_code=404, detail="Linked clinic user not found")
     doctor = Doctor(
         clinic_id=current_user.clinic_id,
         **doctor_data.model_dump()
@@ -134,3 +151,45 @@ def create_room(
     db.commit()
     db.refresh(room)
     return room
+
+
+@router.post("/remote-support/{session_code}/approve", summary="Clinic Admin Approves Vendor Remote Support Session")
+def approve_remote_support_session(
+    session_code: str,
+    current_user: User = Depends(require_role("ADMIN")),
+    db: Session = Depends(get_db),
+):
+    from datetime import datetime, timezone
+    from app.models.vendor import RemoteSupportSession
+
+    session_obj = (
+        db.query(RemoteSupportSession)
+        .filter(
+            RemoteSupportSession.session_code == session_code,
+            RemoteSupportSession.clinic_id == current_user.clinic_id,
+            RemoteSupportSession.is_deleted == False,
+        )
+        .first()
+    )
+    if not session_obj:
+        raise HTTPException(status_code=404, detail="Remote support request not found for your clinic")
+
+    exp = session_obj.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) > exp:
+        raise HTTPException(status_code=400, detail="Remote support request has expired")
+
+    session_obj.is_active = True
+    session_obj.authorized_by_clinic_user = f"{current_user.full_name} ({current_user.username})"
+    db.commit()
+    log_audit_event(
+        db=db,
+        clinic_id=current_user.clinic_id,
+        user_id=current_user.id,
+        action="APPROVE_REMOTE_SUPPORT",
+        entity_type="RemoteSupportSession",
+        entity_id=str(session_obj.id),
+        details=f"Clinic administrator approved remote support session {session_code}",
+    )
+    return {"success": True, "session_code": session_code, "is_active": True}

@@ -75,3 +75,34 @@ export async function apiRequest<T = any>(
     throw new ApiError(0, err.message || 'Network connection failed. Operating in offline mode.');
   }
 }
+
+export function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export async function openAuthenticatedFile(endpoint: string, fallbackFilename = 'document.pdf'): Promise<void> {
+  const token = getStoredToken();
+  const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+  const resp = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) {
+    throw new Error(`Unable to load document (HTTP ${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const opened = window.open(objectUrl, '_blank');
+  if (!opened) {
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+}

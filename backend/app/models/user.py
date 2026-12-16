@@ -76,3 +76,11 @@ class LoginSession(BaseModel):
     is_revoked = Column(Boolean, default=False, nullable=False)
 
     user = relationship("User", back_populates="sessions")
+
+
+class RevokedToken(BaseModel):
+    __tablename__ = "revoked_tokens"
+
+    token_jti = Column(String(255), unique=True, nullable=False, index=True)
+    user_type = Column(String(30), default="CLINIC", nullable=False)  # CLINIC, VENDOR
+    expires_at = Column(DateTime(timezone=True), nullable=True)

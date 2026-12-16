@@ -9,10 +9,15 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+frontend/src-tauri/target/
 
-# Local Database Cluster
+# Local Database Cluster, Uploads & Backups
 backend/pg_data/
 backend/uploads/
+uploads/
+backend/backups/
+backups/
+*.enc
 *.log
 
 # Environment variables

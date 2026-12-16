@@ -1,3 +1,4 @@
+import uuid
 import pytest
 from app.core.config import settings
 
@@ -28,9 +29,13 @@ def test_create_new_pharmacist_user(client):
     )
     token = login_res.json()["token"]["access_token"]
 
+    unique_suffix = uuid.uuid4().hex[:6]
+    test_username = f"pharma_{unique_suffix}"
+    test_email = f"pharma_{unique_suffix}@ponytailclinic.com"
+
     new_user_data = {
-        "username": "pharmacist_anil",
-        "email": "anil@ponytailclinic.com",
+        "username": test_username,
+        "email": test_email,
         "full_name": "Anil Kumar (D.Pharm)",
         "phone": "+91 98765 00001",
         "password": "pharmacyPass123",
@@ -45,16 +50,16 @@ def test_create_new_pharmacist_user(client):
     )
     assert create_res.status_code == 200
     created = create_res.json()
-    assert created["username"] == "pharmacist_anil"
+    assert created["username"] == test_username
     assert "PHARMACIST" in created["roles"]
 
     # Now verify the newly created pharmacist can login
     pharma_login = client.post(
         f"{settings.API_V1_STR}/auth/login",
-        json={"username": "pharmacist_anil", "password": "pharmacyPass123"}
+        json={"username": test_username, "password": "pharmacyPass123"}
     )
     assert pharma_login.status_code == 200
-    assert pharma_login.json()["user"]["username"] == "pharmacist_anil"
+    assert pharma_login.json()["user"]["username"] == test_username
 
 
 def test_list_doctors_and_rooms(client):
