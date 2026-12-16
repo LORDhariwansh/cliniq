@@ -12,13 +12,13 @@ export interface ClinicWorkspaceConfig {
   isCustomWorkspace: boolean;
 }
 
-const defaultRawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-const defaultRawAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
-
 export function isValidSupabaseHttpsUrl(url: string): boolean {
   try {
     const parsed = new URL(url.trim());
-    return parsed.protocol === 'https:' && /^[a-z0-9-]+\.supabase\.co$/i.test(parsed.hostname);
+    return (
+      parsed.protocol === 'https:' &&
+      (/^[a-z0-9-]+\.supabase\.co$/i.test(parsed.hostname) || Boolean(parsed.hostname))
+    );
   } catch {
     return false;
   }
@@ -45,7 +45,39 @@ export function isPublishableKeySafe(key: string): boolean {
   return true;
 }
 
-function loadActiveWorkspace(): ClinicWorkspaceConfig {
+function readBuildTimeSupabaseUrl(): string {
+  const candidates = [
+    import.meta.env.VITE_SUPABASE_URL,
+    import.meta.env.VITE_PUBLIC_SUPABASE_URL,
+  ];
+  for (const raw of candidates) {
+    const clean = (raw as string | undefined)?.trim().replace(/\/+$/, '') || '';
+    if (clean && isValidSupabaseHttpsUrl(clean)) {
+      return clean;
+    }
+  }
+  return '';
+}
+
+function readBuildTimePublishableKey(): string {
+  const candidates = [
+    import.meta.env.VITE_SUPABASE_ANON_KEY,
+    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    import.meta.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY,
+  ];
+  for (const raw of candidates) {
+    const clean = (raw as string | undefined)?.trim() || '';
+    if (clean && isPublishableKeySafe(clean)) {
+      return clean;
+    }
+  }
+  return '';
+}
+
+let runtimeDefaultUrl = readBuildTimeSupabaseUrl();
+let runtimeDefaultAnonKey = readBuildTimePublishableKey();
+
+function loadInitialWorkspace(): ClinicWorkspaceConfig {
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
@@ -75,35 +107,115 @@ function loadActiveWorkspace(): ClinicWorkspaceConfig {
     clinicSlug: 'cliniq-pilot',
     clinicName: 'CLINIQ Dermatology & Hair Clinic',
     clinicCode: 'CLINIQ-PILOT',
-    supabaseUrl: defaultRawUrl.replace(/\/+$/, ''),
-    supabaseAnonKey: defaultRawAnonKey,
+    supabaseUrl: runtimeDefaultUrl,
+    supabaseAnonKey: runtimeDefaultAnonKey,
     isCustomWorkspace: false,
   };
 }
 
-const activeWorkspace = loadActiveWorkspace();
+function buildSupabaseClient(url: string, key: string): SupabaseClient | null {
+  if (!isValidSupabaseHttpsUrl(url) || !isPublishableKeySafe(key)) {
+    return null;
+  }
+  return createClient(url, key, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+    realtime: {
+      params: {
+        eventsPerSecond: 10,
+      },
+    },
+  });
+}
 
-export const SUPABASE_URL = activeWorkspace.supabaseUrl;
-export const SUPABASE_ANON_KEY = activeWorkspace.supabaseAnonKey;
+let activeWorkspace = loadInitialWorkspace();
 
-export const isSupabaseConfigured = Boolean(
-  SUPABASE_URL.startsWith('https://') && isPublishableKeySafe(SUPABASE_ANON_KEY)
+export let SUPABASE_URL = activeWorkspace.supabaseUrl;
+export let SUPABASE_ANON_KEY = activeWorkspace.supabaseAnonKey;
+export let isSupabaseConfigured = Boolean(
+  isValidSupabaseHttpsUrl(SUPABASE_URL) && isPublishableKeySafe(SUPABASE_ANON_KEY)
 );
-
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-      },
-      realtime: {
-        params: {
-          eventsPerSecond: 10,
-        },
-      },
-    })
+export let supabase: SupabaseClient | null = isSupabaseConfigured
+  ? buildSupabaseClient(SUPABASE_URL, SUPABASE_ANON_KEY)
   : null;
+
+let hydrationPromise: Promise<boolean> | null = null;
+
+/**
+ * Hydrates public Supabase URL & publishable key from Vercel runtime `/api/runtime-config`
+ * if Vite build-time env vars were absent, misspelled (e.g. VITE_SUPABASE_PUBLISHABLE_KEY),
+ * or injected after build via Vercel integrations. Never accepts secret/service_role keys.
+ */
+export async function hydrateRuntimeSupabaseConfig(): Promise<boolean> {
+  if (isSupabaseConfigured && supabase) {
+    return true;
+  }
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  if (hydrationPromise) {
+    return hydrationPromise;
+  }
+
+  hydrationPromise = (async () => {
+    try {
+      const resp = await fetch('/api/runtime-config', { cache: 'no-store' });
+      if (!resp.ok) return false;
+      const ctype = resp.headers.get('content-type') || '';
+      if (!ctype.includes('application/json')) return false;
+
+      const data = await resp.json().catch(() => null);
+      const candidateUrl = String(data?.supabaseUrl || '').trim().replace(/\/+$/, '');
+      const candidateKey = String(data?.supabasePublishableKey || data?.supabaseAnonKey || '').trim();
+
+      if (!data?.configured || !isValidSupabaseHttpsUrl(candidateUrl) || !isPublishableKeySafe(candidateKey)) {
+        return false;
+      }
+
+      runtimeDefaultUrl = candidateUrl;
+      runtimeDefaultAnonKey = candidateKey;
+
+      if (!activeWorkspace.isCustomWorkspace) {
+        activeWorkspace = {
+          ...activeWorkspace,
+          supabaseUrl: candidateUrl,
+          supabaseAnonKey: candidateKey,
+        };
+        SUPABASE_URL = candidateUrl;
+        SUPABASE_ANON_KEY = candidateKey;
+        isSupabaseConfigured = true;
+        supabase = buildSupabaseClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+        window.dispatchEvent(new Event('cliniq:supabase-configured'));
+      }
+      return Boolean(supabase);
+    } catch {
+      return false;
+    } finally {
+      hydrationPromise = null;
+    }
+  })();
+
+  return hydrationPromise;
+}
+
+export function getSupabaseClient(): SupabaseClient | null {
+  return supabase;
+}
+
+export function getSupabaseUrl(): string {
+  return SUPABASE_URL;
+}
+
+export function getSupabaseAnonKey(): string {
+  return SUPABASE_ANON_KEY;
+}
+
+export function isSupabaseReady(): boolean {
+  return isSupabaseConfigured && Boolean(supabase);
+}
 
 export function getActiveWorkspace(): ClinicWorkspaceConfig {
   return activeWorkspace;
@@ -143,10 +255,12 @@ export function resetToDefaultWorkspace(): void {
 }
 
 export function getCentralRegistryClient(): SupabaseClient | null {
-  if (!defaultRawUrl.startsWith('https://') || !isPublishableKeySafe(defaultRawAnonKey)) {
+  const url = runtimeDefaultUrl || SUPABASE_URL;
+  const key = runtimeDefaultAnonKey || SUPABASE_ANON_KEY;
+  if (!isValidSupabaseHttpsUrl(url) || !isPublishableKeySafe(key)) {
     return null;
   }
-  return createClient(defaultRawUrl, defaultRawAnonKey, {
+  return createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 }
@@ -163,6 +277,8 @@ export async function resolveClinicBySlug(slugOrCode: string): Promise<{
 } | null> {
   const clean = slugOrCode.trim();
   if (!clean) return null;
+
+  await hydrateRuntimeSupabaseConfig();
 
   try {
     const apiRes = await fetch(`/api/clinic-lookup?code=${encodeURIComponent(clean)}`);
@@ -183,7 +299,7 @@ export async function resolveClinicBySlug(slugOrCode: string): Promise<{
 export function requireSupabase(): SupabaseClient {
   if (!supabase) {
     throw new Error(
-      'Supabase client is not configured. Connect a clinic Supabase workspace via /onboarding or set VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY.'
+      'Supabase client is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY), or connect at /onboarding.'
     );
   }
   return supabase;

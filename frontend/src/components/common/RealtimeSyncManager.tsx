@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { WifiOff, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useStatus } from '../../context/StatusContext';
-import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { isSupabaseReady, getSupabaseClient } from '../../lib/supabase';
 
 const REALTIME_TABLES = [
   'appointments',
@@ -37,11 +38,10 @@ export const RealtimeSyncManager: React.FC = () => {
       : null;
 
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase || !clinicId) {
+    const client = getSupabaseClient();
+    if (!isSupabaseReady() || !client || !clinicId) {
       return;
     }
-
-    const client = supabase;
     setRealtimeStatus(navigator.onLine ? 'Connecting' : 'Disconnected');
 
     const emitSync = (table: string, eventType: string) => {
@@ -129,19 +129,29 @@ export const RealtimeSyncManager: React.FC = () => {
               : lastError || 'Connection issue communicating with CLINIQ cloud database.'}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setRealtimeStatus('Synchronizing');
-            void refreshHealth().then(() =>
-              window.dispatchEvent(new CustomEvent('cliniq:realtime-sync', { detail: { table: '*', eventType: 'MANUAL_RETRY' } }))
-            );
-          }}
-          className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white transition-colors flex-shrink-0"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>Retry Sync</span>
-        </button>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {!isSupabaseReady() && (
+            <Link
+              to="/onboarding"
+              className="px-3 py-1 rounded-lg bg-white text-rose-700 hover:bg-rose-50 transition-colors"
+            >
+              Connect Clinic →
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setRealtimeStatus('Synchronizing');
+              void refreshHealth().then(() =>
+                window.dispatchEvent(new CustomEvent('cliniq:realtime-sync', { detail: { table: '*', eventType: 'MANUAL_RETRY' } }))
+              );
+            }}
+            className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white transition-colors flex-shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry Sync</span>
+          </button>
+        </div>
       </div>
     );
   }

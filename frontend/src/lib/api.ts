@@ -1,4 +1,4 @@
-import { isSupabaseConfigured } from './supabase';
+import { isSupabaseReady, hydrateRuntimeSupabaseConfig } from './supabase';
 import { routeSupabaseRequest, routeOpenAuthenticatedFile } from './supabaseRouter';
 
 const API_BASE = '/api/v1';
@@ -32,15 +32,20 @@ export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
-  if (isSupabaseConfigured && !endpoint.startsWith('http')) {
-    try {
-      return (await routeSupabaseRequest(endpoint, options)) as T;
-    } catch (err: any) {
-      const msg = err?.message || 'Supabase request failed';
-      if (msg.toLowerCase().includes('jwt') || msg.toLowerCase().includes('session expired')) {
-        window.dispatchEvent(new Event('auth:unauthorized'));
+  if (!endpoint.startsWith('http')) {
+    if (!isSupabaseReady()) {
+      await hydrateRuntimeSupabaseConfig();
+    }
+    if (isSupabaseReady()) {
+      try {
+        return (await routeSupabaseRequest(endpoint, options)) as T;
+      } catch (err: any) {
+        const msg = err?.message || 'Supabase request failed';
+        if (msg.toLowerCase().includes('jwt') || msg.toLowerCase().includes('session expired')) {
+          window.dispatchEvent(new Event('auth:unauthorized'));
+        }
+        throw new ApiError(400, msg, err);
       }
-      throw new ApiError(400, msg, err);
     }
   }
 
@@ -99,9 +104,14 @@ export function getLocalTodayIso(): string {
 }
 
 export async function openAuthenticatedFile(endpoint: string, fallbackFilename = 'document.pdf'): Promise<void> {
-  if (isSupabaseConfigured && !endpoint.startsWith('http')) {
-    await routeOpenAuthenticatedFile(endpoint, fallbackFilename);
-    return;
+  if (!endpoint.startsWith('http')) {
+    if (!isSupabaseReady()) {
+      await hydrateRuntimeSupabaseConfig();
+    }
+    if (isSupabaseReady()) {
+      await routeOpenAuthenticatedFile(endpoint, fallbackFilename);
+      return;
+    }
   }
 
   const token = getStoredToken();

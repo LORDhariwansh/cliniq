@@ -1,7 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { SystemHealth } from '../types';
 import { apiRequest } from '../lib/api';
-import { isSupabaseConfigured, supabase, SUPABASE_ANON_KEY, SUPABASE_URL } from '../lib/supabase';
+import {
+  getSupabaseClient,
+  getSupabaseUrl,
+  getSupabaseAnonKey,
+  isSupabaseReady,
+  hydrateRuntimeSupabaseConfig,
+} from '../lib/supabase';
 
 export type RealtimeConnState = 'Connected' | 'Connecting' | 'Disconnected' | 'Synchronizing' | 'Error';
 
@@ -40,19 +46,27 @@ export const StatusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
 
-    if (isSupabaseConfigured && supabase) {
+    if (!isSupabaseReady()) {
+      await hydrateRuntimeSupabaseConfig();
+    }
+
+    const client = getSupabaseClient();
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseAnonKey();
+
+    if (isSupabaseReady() && client && sbUrl && sbKey) {
       try {
         setRealtimeStatus((prev) => (prev === 'Connected' ? 'Connected' : 'Synchronizing'));
-        const ping = await fetch(`${SUPABASE_URL.replace(/\/+$/, '')}/auth/v1/health`, {
-          headers: { apikey: SUPABASE_ANON_KEY },
+        const ping = await fetch(`${sbUrl.replace(/\/+$/, '')}/auth/v1/health`, {
+          headers: { apikey: sbKey },
         });
         if (!ping.ok) {
           throw new Error(`Supabase service returned HTTP ${ping.status}`);
         }
         let clinicName = 'CLINIQ – Clinic Management System';
-        const { data: sessionData } = await supabase.auth.getSession();
+        const { data: sessionData } = await client.auth.getSession();
         if (sessionData.session) {
-          const { data: clinicRow } = await supabase
+          const { data: clinicRow } = await client
             .from('clinics')
             .select('name')
             .limit(1)
@@ -69,7 +83,9 @@ export const StatusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setIsServerReachable(true);
         setLastError(null);
         setLastSyncedAt(new Date().toISOString());
-        setRealtimeStatus((prev) => (prev === 'Error' ? 'Connected' : prev === 'Synchronizing' ? 'Connected' : prev));
+        setRealtimeStatus((prev) =>
+          prev === 'Error' || prev === 'Synchronizing' || prev === 'Connecting' ? 'Connected' : prev
+        );
       } catch (err: any) {
         setIsServerReachable(false);
         setRealtimeStatus('Error');
@@ -81,32 +97,43 @@ export const StatusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
 
-    // Legacy local FastAPI health fallback only when VITE_SUPABASE_URL is unset
-    try {
-      const data = await apiRequest<SystemHealth>('/health');
-      setHealth(data);
-      setIsServerReachable(true);
-      setLastError(null);
-      setLastSyncedAt(new Date().toISOString());
-      setRealtimeStatus('Connected');
-    } catch {
-      setIsServerReachable(false);
-      setRealtimeStatus('Disconnected');
-      setLastError('Backend unavailable. Configure Supabase environment variables to connect.');
-      setHealth((prev) =>
-        prev ? { ...prev, status: 'offline', database: 'disconnected' } : null
-      );
+    // Legacy local proxy fallback ONLY when explicitly enabled for local development
+    if (import.meta.env.VITE_LEGACY_PROXY === 'true') {
+      try {
+        const data = await apiRequest<SystemHealth>('/health');
+        if (data && typeof data === 'object' && data.database === 'connected') {
+          setHealth(data);
+          setIsServerReachable(true);
+          setLastError(null);
+          setLastSyncedAt(new Date().toISOString());
+          setRealtimeStatus('Connected');
+          return;
+        }
+      } catch {
+        // Fall through to missing Supabase configuration message
+      }
     }
+
+    setIsServerReachable(false);
+    setRealtimeStatus('Error');
+    setLastError(
+      'Backend unavailable. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY) in Vercel, or connect at /onboarding.'
+    );
+    setHealth((prev) =>
+      prev ? { ...prev, status: 'offline', database: 'disconnected' } : null
+    );
   }, []);
 
   useEffect(() => {
-    fetchHealth();
-    const interval = setInterval(fetchHealth, 20000);
+    void fetchHealth();
+    const interval = setInterval(() => {
+      void fetchHealth();
+    }, 20000);
 
     const handleOnline = () => {
       setIsOnline(true);
       setRealtimeStatus('Synchronizing');
-      fetchHealth().then(() => {
+      void fetchHealth().then(() => {
         window.dispatchEvent(new Event('cliniq:reconnected'));
       });
     };
@@ -116,22 +143,29 @@ export const StatusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setRealtimeStatus('Disconnected');
       setLastError('Internet connection lost. Unsaved edits will not be saved until reconnected.');
     };
+    const handleSupabaseConfigured = () => {
+      void fetchHealth();
+    };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('cliniq:supabase-configured', handleSupabaseConfigured);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('cliniq:supabase-configured', handleSupabaseConfigured);
     };
   }, [fetchHealth]);
 
   const isDbConnected = isOnline && isServerReachable && health?.database === 'connected';
-  const modeLabel = isSupabaseConfigured ? 'Supabase Cloud' : 'Local API Fallback';
+  const modeLabel = isSupabaseReady() ? 'Supabase Cloud' : 'Unconfigured';
 
   const connectionLabel = !isOnline
     ? 'Disconnected (No Internet)'
+    : !isSupabaseReady()
+    ? 'Supabase Env Not Configured'
     : !isServerReachable
     ? 'Error Reaching Cloud DB'
     : realtimeStatus === 'Synchronizing'

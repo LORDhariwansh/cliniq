@@ -36,11 +36,19 @@ export async function GET(request: Request): Promise<Response> {
     const centralUrl = (
       process.env.CENTRAL_REGISTRY_SUPABASE_URL ||
       process.env.VITE_SUPABASE_URL ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      process.env.SUPABASE_URL ||
       ""
     ).trim().replace(/\/+$/, "");
     const centralKey = (
       process.env.CENTRAL_REGISTRY_ANON_KEY ||
       process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
       ""
     ).trim();
 

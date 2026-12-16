@@ -1,6 +1,10 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { UserProfile, VendorUser } from '../types';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import {
+  getSupabaseClient,
+  isSupabaseReady,
+  hydrateRuntimeSupabaseConfig,
+} from '../lib/supabase';
 import { setStoredToken, clearStoredToken } from '../lib/api';
 
 type AnyUser = (UserProfile & { user_type?: 'CLINIC' }) | VendorUser;
@@ -86,44 +90,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     accessToken: string,
     targetPortal?: 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null
   ): Promise<{ profile: AnyUser; resolvedType: 'CLINIC' | 'VENDOR'; resolvedPortal: 'RECEPTION' | 'DOCTOR' | 'VENDOR' }> => {
-    if (!supabase) {
-      throw new Error('Supabase configuration missing (.env VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).');
+    const client = getSupabaseClient();
+    if (!client) {
+      throw new Error(
+        'Supabase configuration missing (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY / VITE_SUPABASE_PUBLISHABLE_KEY).'
+      );
     }
 
     if (targetPortal === 'VENDOR') {
-      const { data: vData, error: vErr } = await supabase.rpc('get_vendor_profile');
+      const { data: vData, error: vErr } = await client.rpc('get_vendor_profile');
       if (vErr || !vData) {
-        await supabase.auth.signOut();
+        await client.auth.signOut();
         throw new Error('Access denied: Account is not registered as authorized Vendor Support personnel.');
       }
       if (!vData.is_active) {
-        await supabase.auth.signOut();
+        await client.auth.signOut();
         throw new Error('Your vendor account has been deactivated.');
       }
       const vendorProfile: VendorUser = { ...vData, user_type: 'VENDOR' };
       return { profile: vendorProfile, resolvedType: 'VENDOR', resolvedPortal: 'VENDOR' };
     }
 
-    const { data: rawProfile, error: pErr } = await supabase.rpc('get_my_profile');
+    const { data: rawProfile, error: pErr } = await client.rpc('get_my_profile');
     if (pErr) {
-      await supabase.auth.signOut();
+      await client.auth.signOut();
       throw new Error(pErr.message || 'Unable to verify staff profile.');
     }
 
     if (!rawProfile) {
       // Check if user is a Vendor Support account signing in on restore
-      const { data: vData } = await supabase.rpc('get_vendor_profile');
+      const { data: vData } = await client.rpc('get_vendor_profile');
       if (vData && !targetPortal) {
         const vendorProfile: VendorUser = { ...vData, user_type: 'VENDOR' };
         return { profile: vendorProfile, resolvedType: 'VENDOR', resolvedPortal: 'VENDOR' };
       }
-      await supabase.auth.signOut();
+      await client.auth.signOut();
       throw new Error('No active clinic staff profile is linked to this login. Contact your Clinic Administrator.');
     }
 
     const profile = normalizeUserProfile(rawProfile);
     if (!profile.is_active) {
-      await supabase.auth.signOut();
+      await client.auth.signOut();
       throw new Error('This staff account is deactivated. Please contact the Clinic Administrator.');
     }
 
@@ -131,13 +138,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (targetPortal === 'RECEPTION') {
       const allowed = profile.is_superuser || rolesUpper.includes('RECEPTIONIST') || rolesUpper.includes('ADMIN');
       if (!allowed) {
-        await supabase.auth.signOut();
+        await client.auth.signOut();
         throw new Error('Portal access denied: Doctor-only accounts must sign in through the Doctor Portal (/doctor/login).');
       }
     } else if (targetPortal === 'DOCTOR') {
       const allowed = profile.is_superuser || rolesUpper.includes('DOCTOR') || rolesUpper.includes('ADMIN');
       if (!allowed) {
-        await supabase.auth.signOut();
+        await client.auth.signOut();
         throw new Error('Portal access denied: Reception accounts cannot access the Doctor Consultation Suite.');
       }
     }
@@ -150,7 +157,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : 'RECEPTION';
 
     // Update last_login_at audit timestamp cleanly (best-effort)
-    void supabase
+    void client
       .from('users')
       .update({ last_login_at: new Date().toISOString() })
       .eq('id', profile.id);
@@ -160,74 +167,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
-      clearSessionState();
-      setIsLoading(false);
-      return;
-    }
-
     let mounted = true;
-    const client = supabase;
+    let authSubscription: { unsubscribe: () => void } | null = null;
 
-    const initSession = async () => {
+    const setupAuth = async () => {
+      if (!isSupabaseReady()) {
+        await hydrateRuntimeSupabaseConfig();
+      }
+      const client = getSupabaseClient();
+      if (!mounted) return;
+
+      if (!isSupabaseReady() || !client) {
+        clearSessionState();
+        setIsLoading(false);
+        return;
+      }
+
       try {
         const { data } = await client.auth.getSession();
         const session = data?.session;
         if (!session?.access_token) {
           if (mounted) clearSessionState();
-          return;
+        } else {
+          const savedPortal = localStorage.getItem('ponytail_portal') as 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null;
+          const { profile, resolvedType, resolvedPortal } = await loadSupabaseProfile(
+            session.access_token,
+            savedPortal || undefined
+          );
+          if (!mounted) return;
+          setToken(session.access_token);
+          setStoredToken(session.access_token);
+          setUser(profile);
+          setUserType(resolvedType);
+          setPortal(resolvedPortal);
+          localStorage.setItem('ponytail_user', JSON.stringify(profile));
+          localStorage.setItem('ponytail_user_type', resolvedType);
+          localStorage.setItem('ponytail_portal', resolvedPortal);
         }
-
-        const savedPortal = localStorage.getItem('ponytail_portal') as 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null;
-        const { profile, resolvedType, resolvedPortal } = await loadSupabaseProfile(
-          session.access_token,
-          savedPortal || undefined
-        );
-        if (!mounted) return;
-        setToken(session.access_token);
-        setStoredToken(session.access_token);
-        setUser(profile);
-        setUserType(resolvedType);
-        setPortal(resolvedPortal);
-        localStorage.setItem('ponytail_user', JSON.stringify(profile));
-        localStorage.setItem('ponytail_user_type', resolvedType);
-        localStorage.setItem('ponytail_portal', resolvedPortal);
       } catch (err) {
         console.warn('CLINIQ session verification failed:', err);
         if (mounted) clearSessionState();
       } finally {
         if (mounted) setIsLoading(false);
       }
+
+      authSubscription?.unsubscribe();
+      const { data: authSub } = client.auth.onAuthStateChange((event, session) => {
+        if (event === 'PASSWORD_RECOVERY') {
+          if (window.location.pathname !== '/reset-password') {
+            window.history.replaceState({}, '', `/reset-password${window.location.hash}`);
+          }
+          return;
+        }
+        if (event === 'SIGNED_OUT' || !session) {
+          clearSessionState();
+          return;
+        }
+        if (session.access_token) {
+          setToken(session.access_token);
+          setStoredToken(session.access_token);
+        }
+      });
+      authSubscription = authSub?.subscription || null;
     };
 
-    initSession();
-
-    const { data: authSub } = client.auth.onAuthStateChange((event, session) => {
-      if (event === 'PASSWORD_RECOVERY') {
-        if (window.location.pathname !== '/reset-password') {
-          window.history.replaceState({}, '', `/reset-password${window.location.hash}`);
-        }
-        return;
-      }
-      if (event === 'SIGNED_OUT' || !session) {
-        clearSessionState();
-        return;
-      }
-      if (session.access_token) {
-        setToken(session.access_token);
-        setStoredToken(session.access_token);
-      }
-    });
+    void setupAuth();
 
     const handleUnauthorized = () => {
       clearSessionState();
     };
+    const handleConfigured = () => {
+      void setupAuth();
+    };
     window.addEventListener('auth:unauthorized', handleUnauthorized);
+    window.addEventListener('cliniq:supabase-configured', handleConfigured);
 
     return () => {
       mounted = false;
-      authSub?.subscription?.unsubscribe();
+      authSubscription?.unsubscribe();
       window.removeEventListener('auth:unauthorized', handleUnauthorized);
+      window.removeEventListener('cliniq:supabase-configured', handleConfigured);
     };
   }, []);
 
@@ -236,8 +255,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     password: string,
     targetPortal: 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null
   ) => {
-    if (!isSupabaseConfigured || !supabase) {
-      throw new Error('Supabase configuration is missing. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.');
+    if (!isSupabaseReady()) {
+      await hydrateRuntimeSupabaseConfig();
+    }
+    const client = getSupabaseClient();
+    if (!isSupabaseReady() || !client) {
+      throw new Error(
+        'Supabase configuration is missing. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY), or connect at /onboarding.'
+      );
     }
 
     const email = toLoginEmail(identifier);
@@ -245,7 +270,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Staff email / username and password are required.');
     }
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    const { data, error } = await client.auth.signInWithPassword({ email, password });
     if (error || !data.session?.access_token) {
       throw new Error(error?.message || 'Invalid credentials. Please verify your email and password.');
     }
@@ -266,7 +291,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Log audit event on sign-in
     if (resolvedType === 'CLINIC' && 'clinic_id' in profile) {
-      void supabase.from('audit_logs').insert({
+      void client.from('audit_logs').insert({
         clinic_id: profile.clinic_id,
         user_id: profile.id,
         action: 'LOGIN',
@@ -300,12 +325,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const resetPassword = async (identifier: string): Promise<void> => {
-    if (!supabase) throw new Error('Supabase client unavailable');
+    if (!isSupabaseReady()) {
+      await hydrateRuntimeSupabaseConfig();
+    }
+    const client = getSupabaseClient();
+    if (!client) throw new Error('Supabase client unavailable');
     const email = toLoginEmail(identifier);
     if (!email || !email.includes('@')) {
       throw new Error('Enter your staff email address first to send a password reset link.');
     }
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    const { error } = await client.auth.resetPasswordForEmail(email, {
       redirectTo: `${window.location.origin}/reset-password`,
     });
     if (error) throw new Error(error.message);
@@ -313,8 +342,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     try {
-      if (supabase && user && userType === 'CLINIC' && 'clinic_id' in user) {
-        await supabase.from('audit_logs').insert({
+      const client = getSupabaseClient();
+      if (client && user && userType === 'CLINIC' && 'clinic_id' in user) {
+        await client.from('audit_logs').insert({
           clinic_id: user.clinic_id,
           user_id: user.id,
           action: 'LOGOUT',
@@ -323,8 +353,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           details: `Signed out from ${portal || 'CLINIC'} portal`,
         });
       }
-      if (supabase) {
-        await supabase.auth.signOut();
+      if (client) {
+        await client.auth.signOut();
       }
     } catch {
       // Clear local session regardless of network failure

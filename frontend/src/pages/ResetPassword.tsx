@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, Eye, EyeOff, CheckCircle2, AlertCircle, KeyRound, ArrowRight } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import {
+  getSupabaseClient,
+  isSupabaseReady,
+  hydrateRuntimeSupabaseConfig,
+} from '../lib/supabase';
 import { CliniqLogo } from '../components/common/CliniqLogo';
 
 export const ResetPasswordPage: React.FC = () => {
@@ -18,7 +22,11 @@ export const ResetPasswordPage: React.FC = () => {
   useEffect(() => {
     let active = true;
     const checkRecovery = async () => {
-      if (!supabase) {
+      if (!isSupabaseReady()) {
+        await hydrateRuntimeSupabaseConfig();
+      }
+      const client = getSupabaseClient();
+      if (!client) {
         if (active) {
           setError('Supabase configuration missing.');
           setIsChecking(false);
@@ -26,7 +34,7 @@ export const ResetPasswordPage: React.FC = () => {
         return;
       }
 
-      const { data } = await supabase.auth.getSession();
+      const { data } = await client.auth.getSession();
       if (data?.session) {
         if (active) {
           setIsReady(true);
@@ -35,7 +43,7 @@ export const ResetPasswordPage: React.FC = () => {
         return;
       }
 
-      const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      const { data: sub } = client.auth.onAuthStateChange((event, session) => {
         if (!active) return;
         if (event === 'PASSWORD_RECOVERY' || (session && event === 'SIGNED_IN')) {
           setIsReady(true);
@@ -67,17 +75,18 @@ export const ResetPasswordPage: React.FC = () => {
       setError('Passwords do not match.');
       return;
     }
-    if (!supabase) {
+    const client = getSupabaseClient();
+    if (!client) {
       setError('Supabase client is unavailable.');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const { error: upErr } = await supabase.auth.updateUser({ password });
+      const { error: upErr } = await client.auth.updateUser({ password });
       if (upErr) throw new Error(upErr.message);
       setSuccess(true);
-      await supabase.auth.signOut();
+      await client.auth.signOut();
       window.setTimeout(() => navigate('/reception/login', { replace: true }), 2200);
     } catch (err: any) {
       setError(err?.message || 'Unable to reset password. Your recovery link may have expired.');

@@ -15,7 +15,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { isSupabaseConfigured, supabase, getFunctionUrl } from '../lib/supabase';
+import { getSupabaseClient, isSupabaseReady, getFunctionUrl } from '../lib/supabase';
 import { ClinicInfo, ClinicSettings } from '../types';
 
 interface DoctorData {
@@ -76,9 +76,10 @@ export const SettingsPage: React.FC = () => {
   const [isStaffBusy, setIsStaffBusy] = useState(false);
 
   const loadStaff = async () => {
-    if (!isSupabaseConfigured || !supabase) return;
+    const client = getSupabaseClient();
+    if (!isSupabaseReady() || !client) return;
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
+      const { data: sessionData } = await client.auth.getSession();
       const jwt = sessionData?.session?.access_token;
       if (!jwt) return;
       const resp = await fetch(getFunctionUrl('staff-admin'), {
@@ -95,11 +96,12 @@ export const SettingsPage: React.FC = () => {
 
   const handleCreateStaffAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase) return;
+    const client = getSupabaseClient();
+    if (!client) return;
     setIsStaffBusy(true);
     setError(null);
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
+      const { data: sessionData } = await client.auth.getSession();
       const jwt = sessionData?.session?.access_token;
       if (!jwt) throw new Error('Active session required');
       const resp = await fetch(getFunctionUrl('staff-admin'), {
@@ -124,14 +126,15 @@ export const SettingsPage: React.FC = () => {
 
   const handleChangeOwnPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || newPassword.length < 8) {
+    const client = getSupabaseClient();
+    if (!client || newPassword.length < 8) {
       setError('Password must be at least 8 characters long.');
       return;
     }
     setIsStaffBusy(true);
     setError(null);
     try {
-      const { error: upErr } = await supabase.auth.updateUser({ password: newPassword });
+      const { error: upErr } = await client.auth.updateUser({ password: newPassword });
       if (upErr) throw new Error(upErr.message);
       setNewPassword('');
       setSaveSuccess('Your password has been updated cleanly in Supabase Auth.');

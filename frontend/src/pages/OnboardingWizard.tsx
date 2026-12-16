@@ -24,7 +24,8 @@ import {
   resolveClinicBySlug,
   isValidSupabaseHttpsUrl,
   isPublishableKeySafe,
-  supabase,
+  getSupabaseClient,
+  hydrateRuntimeSupabaseConfig,
   getFunctionUrl,
 } from '../lib/supabase';
 import { CliniqLogo } from '../components/common/CliniqLogo';
@@ -105,21 +106,28 @@ export const OnboardingWizard: React.FC = () => {
         // Local Vite dev without Vercel serverless runtime
       });
 
-    const sbClient = supabase;
-    if (sbClient) {
-      sbClient.auth.getSession().then(async ({ data }) => {
-        if (!data.session) {
-          setDbReadinessNotice('Sign in as clinic staff to run live RLS / storage / cron checks via get_clinic_readiness().');
-          return;
-        }
-        const { data: rpcData, error } = await sbClient.rpc('get_clinic_readiness');
-        if (error) {
-          setDbReadinessNotice(error.message);
-        } else if (rpcData) {
-          setDbReadiness(rpcData as ClinicReadinessReport);
-        }
-      });
-    }
+    void hydrateRuntimeSupabaseConfig().then(async () => {
+      const ws = getActiveWorkspace();
+      if (ws.supabaseUrl && !projectUrl) setProjectUrl(ws.supabaseUrl);
+      if (ws.supabaseAnonKey && !publishableKey) setPublishableKey(ws.supabaseAnonKey);
+
+      const sbClient = getSupabaseClient();
+      if (!sbClient) {
+        setDbReadinessNotice('Configure Supabase URL & publishable key above or sign in after binding a workspace.');
+        return;
+      }
+      const { data } = await sbClient.auth.getSession();
+      if (!data.session) {
+        setDbReadinessNotice('Sign in as clinic staff to run live RLS / storage / cron checks via get_clinic_readiness().');
+        return;
+      }
+      const { data: rpcData, error } = await sbClient.rpc('get_clinic_readiness');
+      if (error) {
+        setDbReadinessNotice(error.message);
+      } else if (rpcData) {
+        setDbReadiness(rpcData as ClinicReadinessReport);
+      }
+    });
   }, []);
 
   const showToast = (kind: 'ok' | 'err', text: string) => {

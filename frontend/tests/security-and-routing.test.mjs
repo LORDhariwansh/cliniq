@@ -83,6 +83,25 @@ test('publishable-key safety check blocks service_role JWTs and sb_secret_ keys'
   assert.ok(fakeServiceJwt.split('.').length === 3);
 });
 
+test('runtime-config and supabase.ts support publishable key aliases without leaking secrets', () => {
+  const runtimeSrc = fs.readFileSync(path.join(frontendDir, 'api', 'runtime-config.ts'), 'utf8');
+  assert.ok(runtimeSrc.includes('VITE_SUPABASE_ANON_KEY'));
+  assert.ok(runtimeSrc.includes('VITE_SUPABASE_PUBLISHABLE_KEY'));
+  assert.ok(runtimeSrc.includes('NEXT_PUBLIC_SUPABASE_ANON_KEY'));
+  assert.ok(runtimeSrc.includes('SUPABASE_ANON_KEY'));
+  assert.ok(runtimeSrc.includes('isPublishableKeySafe'), 'runtime-config must block secret/service_role keys');
+  assert.equal(/process\.env\.[A-Z0-9_]*SERVICE_ROLE/i.test(runtimeSrc), false, 'runtime-config must never read service_role env vars');
+  assert.equal(/process\.env\.[A-Z0-9_]*SECRET/i.test(runtimeSrc), false, 'runtime-config must never read secret env vars');
+
+  const sbSrc = fs.readFileSync(path.join(frontendDir, 'src', 'lib', 'supabase.ts'), 'utf8');
+  assert.ok(sbSrc.includes('VITE_SUPABASE_PUBLISHABLE_KEY'));
+  assert.ok(sbSrc.includes('hydrateRuntimeSupabaseConfig'));
+
+  const statusSrc = fs.readFileSync(path.join(frontendDir, 'src', 'context', 'StatusContext.tsx'), 'utf8');
+  assert.ok(statusSrc.includes("data.database === 'connected'"), 'StatusContext must reject non-JSON SPA HTML fallbacks');
+  assert.ok(statusSrc.includes('hydrateRuntimeSupabaseConfig'));
+});
+
 test('edge functions preserve clinic tenant scoping and non-PHI Gemini rules', () => {
   const fnNames = ['whatsapp-webhook', 'whatsapp-send', 'reminder-worker', 'ai-assistant', 'staff-admin'];
   for (const fn of fnNames) {
