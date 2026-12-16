@@ -206,4 +206,13 @@ test('whatsapp-webhook selects only valid whatsapp_ai_configs columns and includ
     'utf8',
   );
   assert.ok(m0014.includes('whatsapp_business_profile'), '0014 connection test must probe WhatsApp Business Profile to detect missing System User asset permissions');
+
+  const m0015 = fs.readFileSync(
+    path.join(repoDir, 'supabase', 'migrations', '202612160015_cliniq_full_meta_diagnostics.sql'),
+    'utf8',
+  );
+  assert.ok(m0015.includes('debug_token?input_token='), '0015 must inspect token type (SYSTEM_USER vs USER) and app identity');
+  assert.ok(m0015.includes('/phone_numbers?fields='), '0015 must verify Phone Number ID belongs to WABA');
+  assert.ok(m0015.includes('/subscribed_apps'), '0015 must verify WABA app subscription');
+  assert.ok(m0015.includes('fbtrace_id') && m0015.includes('error_subcode') && m0015.includes('TEMP_USER_TOKEN'), '0015 must capture full Meta error details and warn on temporary user tokens');
 });

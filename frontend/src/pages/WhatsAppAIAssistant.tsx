@@ -368,7 +368,9 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
       const res = await apiRequest('/whatsapp-ai/config/test-connection', { method: 'POST' });
       setConnTestResult(res);
       if (res?.whatsapp?.status === 'CONNECTED') {
-        showToast('ok', res.whatsapp.message || 'Meta Cloud API connection verified');
+        showToast('ok', res.whatsapp.message || 'Meta Cloud API System User connection verified');
+      } else if (res?.whatsapp?.status === 'TEMP_USER_TOKEN') {
+        showToast('err', res.whatsapp.message || 'Temporary User Token active — replace with permanent System User token');
       } else {
         showToast('err', res?.whatsapp?.message || 'Meta connection check reported an issue');
       }
@@ -997,32 +999,77 @@ export const WhatsAppAIAssistantPage: React.FC = () => {
           </div>
 
           {connTestResult && (
-            <div className={`p-4 rounded-2xl border space-y-1.5 ${
+            <div className={`p-4 rounded-2xl border space-y-2 ${
               connTestResult.whatsapp?.status === 'CONNECTED'
                 ? 'bg-emerald-50 border-emerald-200'
-                : 'bg-amber-50 border-amber-200'
+                : connTestResult.whatsapp?.status === 'TEMP_USER_TOKEN'
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-rose-50 border-rose-200'
             }`}>
-              <p className="font-bold text-[#20243A]">
-                Meta API Status:{' '}
-                <span className={connTestResult.whatsapp?.status === 'CONNECTED' ? 'text-emerald-700' : 'text-amber-700'}>
-                  {connTestResult.whatsapp?.status}
-                </span>{' '}
-                — {connTestResult.whatsapp?.message}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-bold text-[#20243A]">
+                  Meta API Status:{' '}
+                  <span className={
+                    connTestResult.whatsapp?.status === 'CONNECTED'
+                      ? 'text-emerald-700'
+                      : connTestResult.whatsapp?.status === 'TEMP_USER_TOKEN'
+                      ? 'text-amber-800'
+                      : 'text-rose-700'
+                  }>
+                    {connTestResult.whatsapp?.status}
+                  </span>{' '}
+                  — {connTestResult.whatsapp?.message}
+                </p>
+              </div>
+              {connTestResult.whatsapp?.token_type && (
+                <p className="text-slate-700">
+                  Token Type: <strong>{connTestResult.whatsapp.token_type}</strong>
+                  {connTestResult.whatsapp.token_app_name ? ` • App: ${connTestResult.whatsapp.token_app_name} (${connTestResult.whatsapp.token_app_id})` : ''}
+                  {connTestResult.whatsapp.token_user_id ? ` • User ID: ${connTestResult.whatsapp.token_user_id}` : ''}
+                  {connTestResult.whatsapp.owner_business_id ? ` • Owner Business: ${connTestResult.whatsapp.owner_business_name || ''} (${connTestResult.whatsapp.owner_business_id})` : ''}
+                </p>
+              )}
               {connTestResult.whatsapp?.verified_name && (
                 <p className="text-slate-700">
                   Verified Number: <strong>{connTestResult.whatsapp.display_phone_number}</strong> • Name:{' '}
                   <strong>{connTestResult.whatsapp.verified_name}</strong>
+                  {connTestResult.whatsapp.account_mode ? ` • Mode: ${connTestResult.whatsapp.account_mode}` : ''}
                   {connTestResult.whatsapp.quality_rating ? ` • Quality: ${connTestResult.whatsapp.quality_rating}` : ''}
+                </p>
+              )}
+              {connTestResult.whatsapp?.checks && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 pt-1 text-[11px]">
+                  {([
+                    ['A. Token & App Identity', connTestResult.whatsapp.checks.token_identity],
+                    ['B. Granted Scopes', connTestResult.whatsapp.checks.permissions],
+                    ['C. Phone ID Lookup', connTestResult.whatsapp.checks.phone_lookup],
+                    ['D. WABA Phone Link', connTestResult.whatsapp.checks.waba_phone_numbers],
+                    ['E. WABA App Subscription', connTestResult.whatsapp.checks.waba_subscribed_apps],
+                    ['F. Messaging Profile Auth', connTestResult.whatsapp.checks.messaging_asset],
+                  ] as Array<[string, any]>).map(([label, chk]) => chk && (
+                    <div key={label} className={`px-2.5 py-1.5 rounded-lg border ${chk.ok ? 'bg-white/80 border-emerald-200 text-emerald-800' : 'bg-white/90 border-rose-200 text-rose-800'}`}>
+                      <span className="font-bold">{chk.ok ? 'PASS' : 'FAIL'}</span> — {label} (HTTP {chk.http_status ?? 'N/A'})
+                      {chk.error?.code ? ` [code ${chk.error.code}${chk.error.error_subcode ? `/${chk.error.error_subcode}` : ''}]` : ''}
+                      {chk.error?.fbtrace_id ? ` • trace: ${chk.error.fbtrace_id}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {connTestResult.whatsapp?.error_detail?.message && (
+                <p className="text-[11px] font-mono text-rose-800 bg-white/80 p-2 rounded-lg border border-rose-200">
+                  Meta Error (HTTP {connTestResult.whatsapp.error_detail.http_status ?? 'N/A'}, code {connTestResult.whatsapp.error_detail.code ?? 'N/A'}
+                  {connTestResult.whatsapp.error_detail.error_subcode ? `/${connTestResult.whatsapp.error_detail.error_subcode}` : ''}):{' '}
+                  {connTestResult.whatsapp.error_detail.error_user_msg || connTestResult.whatsapp.error_detail.details || connTestResult.whatsapp.error_detail.message}
+                  {connTestResult.whatsapp.error_detail.fbtrace_id ? ` [fbtrace_id: ${connTestResult.whatsapp.error_detail.fbtrace_id}]` : ''}
                 </p>
               )}
               {Array.isArray(connTestResult.whatsapp?.permissions_granted) && (
                 <p className="text-slate-700">
-                  API Permissions:{' '}
+                  Granted Permissions:{' '}
                   <strong>
                     {connTestResult.whatsapp.permissions_granted.length > 0
                       ? connTestResult.whatsapp.permissions_granted.join(', ')
-                      : 'None returned (or system-user scoped)'}
+                      : 'None returned'}
                   </strong>
                 </p>
               )}

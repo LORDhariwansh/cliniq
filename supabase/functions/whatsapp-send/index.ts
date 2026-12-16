@@ -13,16 +13,34 @@ import {
 
 const META_GRAPH_VERSION = "v21.0";
 
+function sanitizeMetaError(status: number, body: any): Record<string, unknown> {
+  const eObj = body?.error ?? {};
+  const rawMsg = String(eObj?.message || `Meta Graph API returned HTTP ${status}`);
+  const rawDetails = eObj?.error_data?.details ? String(eObj.error_data.details) : null;
+  return {
+    http_status: status,
+    code: eObj?.code ?? null,
+    error_subcode: eObj?.error_subcode ?? null,
+    type: eObj?.type ?? null,
+    error_user_title: eObj?.error_user_title ?? null,
+    error_user_msg: eObj?.error_user_msg ?? null,
+    details: rawDetails ? rawDetails.replace(/EAAP[A-Za-z0-9]+/g, "[REDACTED_TOKEN]") : null,
+    fbtrace_id: eObj?.fbtrace_id ?? null,
+    message: rawMsg.replace(/EAAP[A-Za-z0-9]+/g, "[REDACTED_TOKEN]"),
+  };
+}
+
 async function dispatchMetaWithRetry(
   phoneNumberId: string,
   accessToken: string,
   payload: Record<string, unknown>,
   maxRetries = 2,
-): Promise<{ ok: boolean; status: number; data: any; error?: string }> {
+): Promise<{ ok: boolean; status: number; data: any; error?: string; meta_error?: Record<string, unknown> }> {
   let attempt = 0;
   let lastStatus = 500;
   let lastData: any = {};
   let lastErr = "Meta Graph API request failed";
+  let lastMetaError: Record<string, unknown> | undefined;
 
   while (attempt <= maxRetries) {
     try {
@@ -42,21 +60,24 @@ async function dispatchMetaWithRetry(
       if (resp.ok) {
         return { ok: true, status: resp.status, data: lastData };
       }
+      lastMetaError = sanitizeMetaError(resp.status, lastData);
       const eObj = lastData?.error ?? {};
       const detailParts = [
-        eObj.message || `Meta HTTP ${resp.status}`,
+        String(lastMetaError.message || `Meta HTTP ${resp.status}`),
         eObj.code ? `[code ${eObj.code}${eObj.error_subcode ? `/${eObj.error_subcode}` : ""}]` : "",
         eObj.error_user_msg || eObj.error_data?.details || "",
+        eObj.fbtrace_id ? `(fbtrace_id: ${eObj.fbtrace_id})` : "",
       ].filter(Boolean);
       lastErr = detailParts.join(" — ");
       if (eObj.code === 100 && String(eObj.message || "").toLowerCase().includes("authorization error")) {
-        lastErr = "Meta Authorization Error (code 100): System User/Token lacks asset permission on your WhatsApp Business Account or phone number. In Meta Business Settings -> Users -> System Users -> Assign Assets -> WhatsApp Accounts, grant Full Control and regenerate token.";
+        lastErr = `Meta Authorization Error (code 100${eObj.fbtrace_id ? `, fbtrace_id: ${eObj.fbtrace_id}` : ""}): System User/Token lacks asset authorization on WABA or phone number.`;
       }
       if (resp.status !== 429 && resp.status < 500) {
-        return { ok: false, status: resp.status, data: lastData, error: lastErr };
+        return { ok: false, status: resp.status, data: lastData, error: lastErr, meta_error: lastMetaError };
       }
     } catch (err: any) {
       lastErr = err?.message || "Network timeout contacting Meta Graph API";
+      lastMetaError = { http_status: 0, message: lastErr };
     }
 
     attempt++;
@@ -65,7 +86,7 @@ async function dispatchMetaWithRetry(
     }
   }
 
-  return { ok: false, status: lastStatus, data: lastData, error: lastErr };
+  return { ok: false, status: lastStatus, data: lastData, error: lastErr, meta_error: lastMetaError };
 }
 
 serve(async (req: Request) => {
@@ -160,54 +181,125 @@ serve(async (req: Request) => {
     }
 
     try {
-      const [resp, permResp, profileResp] = await Promise.all([
-        fetch(
-          `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
-          { headers: { Authorization: `Bearer ${accessToken}` } },
-        ),
-        fetch(
-          `https://graph.facebook.com/${META_GRAPH_VERSION}/me/permissions`,
-          { headers: { Authorization: `Bearer ${accessToken}` } },
-        ).catch(() => null),
-        fetch(
-          `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}/whatsapp_business_profile?fields=about,messaging_product`,
-          { headers: { Authorization: `Bearer ${accessToken}` } },
-        ).catch(() => null),
-      ]);
-      const meta = await resp.json().catch(() => ({}));
+      const wabaId = String(config?.whatsapp_business_account_id || "").trim();
+      const [debugResp, permResp, resp, profileResp, wabaPhonesResp, wabaSubsResp, wabaDetailResp] =
+        await Promise.all([
+          fetch(
+            `https://graph.facebook.com/${META_GRAPH_VERSION}/debug_token?input_token=${encodeURIComponent(accessToken)}`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          ).catch(() => null),
+          fetch(
+            `https://graph.facebook.com/${META_GRAPH_VERSION}/me/permissions`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          ).catch(() => null),
+          fetch(
+            `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating,account_mode,status,code_verification_status`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          ),
+          fetch(
+            `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}/whatsapp_business_profile?fields=about,messaging_product`,
+            { headers: { Authorization: `Bearer ${accessToken}` } },
+          ).catch(() => null),
+          wabaId
+            ? fetch(
+                `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name,status`,
+                { headers: { Authorization: `Bearer ${accessToken}` } },
+              ).catch(() => null)
+            : Promise.resolve(null),
+          wabaId
+            ? fetch(
+                `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(wabaId)}/subscribed_apps`,
+                { headers: { Authorization: `Bearer ${accessToken}` } },
+              ).catch(() => null)
+            : Promise.resolve(null),
+          wabaId
+            ? fetch(
+                `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(wabaId)}?fields=id,name,owner_business_info,account_review_status,business_verification_status`,
+                { headers: { Authorization: `Bearer ${accessToken}` } },
+              ).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+      const debugJson = debugResp ? await debugResp.json().catch(() => ({})) : {};
+      const debugData = debugJson?.data ?? {};
+      const tokenType = String(debugData?.type || "UNKNOWN");
+      const tokenAppId = debugData?.app_id ? String(debugData.app_id) : null;
+      const tokenUserId = debugData?.user_id ? String(debugData.user_id) : null;
+      const tokenExpiresAt = Number(debugData?.expires_at ?? 0);
       const permData = permResp ? await permResp.json().catch(() => ({})) : {};
+      const meta = await resp.json().catch(() => ({}));
       const profileData = profileResp ? await profileResp.json().catch(() => ({})) : {};
+      const wabaPhonesJson = wabaPhonesResp ? await wabaPhonesResp.json().catch(() => ({})) : {};
+      const wabaSubsJson = wabaSubsResp ? await wabaSubsResp.json().catch(() => ({})) : {};
+      const wabaDetailJson = wabaDetailResp ? await wabaDetailResp.json().catch(() => ({})) : {};
+
       const profileAuthorized = Boolean(profileResp?.ok);
+      const phoneInWaba = Array.isArray(wabaPhonesJson?.data)
+        ? wabaPhonesJson.data.some((p: any) => String(p?.id) === phoneNumberId)
+        : false;
+      const subscribedIds: string[] = Array.isArray(wabaSubsJson?.data)
+        ? wabaSubsJson.data
+            .map((el: any) => String(el?.whatsapp_business_api_data?.id ?? ""))
+            .filter(Boolean)
+        : [];
+      const appSubscribed = Boolean(
+        wabaSubsResp?.ok && ((tokenAppId && subscribedIds.includes(tokenAppId)) || subscribedIds.length > 0),
+      );
+      const wabaAuthorized = Boolean(!wabaId || (wabaPhonesResp?.ok && phoneInWaba && appSubscribed));
       const grantedPermissions = Array.isArray(permData?.data)
         ? permData.data
             .filter((p: any) => p?.status === "granted" && typeof p?.permission === "string")
             .map((p: any) => String(p.permission))
         : [];
       const rawErr = !resp.ok
-        ? String(meta?.error?.message || `Meta Graph API returned HTTP ${resp.status}`)
+        ? sanitizeMetaError(resp.status, meta).message
         : !profileAuthorized
-        ? `Meta Asset Permission Missing: ${profileData?.error?.message || "System User/Token not assigned to this WhatsApp Business Account"}`
-        : "";
-      const safeErr = rawErr.replace(/EAAP[A-Za-z0-9]+/g, "[REDACTED_TOKEN]");
+        ? sanitizeMetaError(profileResp?.status ?? 400, profileData).message
+        : !wabaAuthorized
+        ? `WABA verification failed (phone_in_waba=${phoneInWaba}, app_subscribed=${appSubscribed})`
+        : tokenType !== "SYSTEM_USER"
+        ? `Connected with temporary ${tokenType} token (expires_at=${tokenExpiresAt}). Replace with a permanent System User token.`
+        : `Verified System User token for ${meta?.display_phone_number ?? phoneNumberId}`;
+      const statusOut = !resp.ok || !profileAuthorized || !wabaAuthorized
+        ? "ERROR"
+        : tokenType !== "SYSTEM_USER"
+        ? "TEMP_USER_TOKEN"
+        : "CONNECTED";
 
       return jsonResponse(
         {
           whatsapp: {
-            status: resp.ok && profileAuthorized ? "CONNECTED" : "ERROR",
+            status: statusOut,
             display_phone_number: meta?.display_phone_number ?? null,
             verified_name: meta?.verified_name ?? null,
             quality_rating: meta?.quality_rating ?? null,
+            account_mode: meta?.account_mode ?? null,
+            phone_status: meta?.status ?? null,
+            token_type: tokenType,
+            token_valid: Boolean(debugData?.is_valid),
+            token_app_id: tokenAppId,
+            token_app_name: debugData?.application ?? null,
+            token_user_id: tokenUserId,
+            token_expires_at: tokenExpiresAt,
+            is_temporary_user_token: tokenType !== "SYSTEM_USER",
+            owner_business_id: wabaDetailJson?.owner_business_info?.id ?? null,
+            owner_business_name: wabaDetailJson?.owner_business_info?.name ?? null,
+            waba_phone_linked: phoneInWaba,
+            waba_app_subscribed: appSubscribed,
+            subscribed_app_ids: subscribedIds,
             phone_number_id_present: Boolean(phoneNumberId),
             token_present: Boolean(accessToken),
             app_secret_configured: appSecretConfigured,
             hmac_ready: appSecretConfigured,
             messaging_asset_authorized: profileAuthorized,
             permissions_granted: grantedPermissions,
-            http_status: resp.ok && !profileAuthorized ? profileResp?.status : resp.status,
-            message:
-              resp.ok && profileAuthorized
-                ? `Verified Meta Business number ${meta?.display_phone_number ?? phoneNumberId}${appSecretConfigured ? "" : " (Warning: App Secret not configured for webhook HMAC)"}`
-                : safeErr,
+            http_status: !resp.ok ? resp.status : !profileAuthorized ? profileResp?.status : resp.status,
+            error_detail: !resp.ok
+              ? sanitizeMetaError(resp.status, meta)
+              : !profileAuthorized
+              ? sanitizeMetaError(profileResp?.status ?? 400, profileData)
+              : null,
+            message: rawErr,
           },
           gemini: {
             model: config?.gemini_model ?? "gemini-2.5-flash",
@@ -461,7 +553,12 @@ serve(async (req: Request) => {
 
   if (!result.ok) {
     return jsonResponse(
-      { ok: false, error: safeError || "Meta Cloud API delivery failed", recipient: redactPhone(recipientE164) },
+      {
+        ok: false,
+        error: safeError || "Meta Cloud API delivery failed",
+        meta_error: result.meta_error || null,
+        recipient: redactPhone(recipientE164),
+      },
       result.status >= 400 && result.status < 500 ? result.status : 502,
       req,
     );
