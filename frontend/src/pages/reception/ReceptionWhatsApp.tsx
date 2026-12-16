@@ -27,14 +27,21 @@ export const ReceptionWhatsApp: React.FC = () => {
   const [templateType, setTemplateType] = useState('appointment_reminder');
   const [customMsg, setCustomMsg] = useState(TEMPLATE_PRESETS.appointment_reminder('Ananya Sharma'));
   const [isSending, setIsSending] = useState(false);
-  const [sentSuccess, setSentSuccess] = useState(false);
+  const [sentNotice, setSentNotice] = useState<string | null>(null);
+  const [waReady, setWaReady] = useState<boolean | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [recentMessages, setRecentMessages] = useState<any[]>([]);
 
   const loadJobs = async () => {
     try {
-      const jobs = await apiRequest<any[]>('/notifications/jobs?limit=25');
+      const [jobs, st] = await Promise.all([
+        apiRequest<any[]>('/notifications/jobs?limit=25'),
+        apiRequest<any>('/notifications/status').catch(() => null),
+      ]);
       setRecentMessages(Array.isArray(jobs) ? jobs : []);
+      if (st && typeof st.whatsapp_configured === 'boolean') {
+        setWaReady(st.whatsapp_configured);
+      }
     } catch {
       setRecentMessages([]);
     }
@@ -56,20 +63,27 @@ export const ReceptionWhatsApp: React.FC = () => {
     e.preventDefault();
     setIsSending(true);
     setErrorMsg(null);
-    setSentSuccess(false);
+    setSentNotice(null);
     try {
-      await apiRequest('/notifications/whatsapp/direct', {
+      const res = await apiRequest<any>('/notifications/whatsapp/direct', {
         method: 'POST',
         body: JSON.stringify({
           recipient_phone: recipient.trim(),
+          patient_name: patientName.trim(),
+          template_name: templateType || 'direct_message',
           message_text: customMsg.trim(),
         }),
       });
-      setSentSuccess(true);
-      setTimeout(() => setSentSuccess(false), 4000);
+      setSentNotice(
+        res?.queued
+          ? 'Queued offline in notification queue for retry.'
+          : 'WhatsApp message sent via Meta Cloud API!'
+      );
+      setTimeout(() => setSentNotice(null), 5000);
       await loadJobs();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to dispatch WhatsApp message');
+      await loadJobs();
     } finally {
       setIsSending(false);
     }
@@ -93,9 +107,17 @@ export const ReceptionWhatsApp: React.FC = () => {
             <Sparkles className="w-4 h-4" />
             <span>Open AI Receptionist Console</span>
           </button>
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-green-50 border border-green-200 text-green-700 text-xs font-bold">
-            <CheckCheck className="w-4 h-4 text-green-600" />
-            <span>Meta Cloud API Queue Active</span>
+          <div
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold ${
+              waReady === false
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-green-50 border-green-200 text-green-700'
+            }`}
+          >
+            <CheckCheck className={`w-4 h-4 ${waReady === false ? 'text-amber-600' : 'text-green-600'}`} />
+            <span>
+              {waReady === false ? 'Configure Meta Token in AI Console' : 'Meta Cloud API Ready'}
+            </span>
           </div>
         </div>
       </div>
@@ -105,10 +127,10 @@ export const ReceptionWhatsApp: React.FC = () => {
         <div className="bg-white p-6 rounded-3xl border border-[#E8ECF4] shadow-xs space-y-5">
           <h2 className="text-sm font-bold text-[#20243A] uppercase tracking-wider">Send Patient WhatsApp</h2>
 
-          {sentSuccess && (
+          {sentNotice && (
             <div className="p-3.5 rounded-xl bg-green-50 border border-green-200 text-green-800 text-xs font-bold flex items-center gap-2 animate-fadeIn">
               <CheckCircle2 className="w-4 h-4 text-green-600 flex-shrink-0" />
-              <span>WhatsApp message queued for delivery!</span>
+              <span>{sentNotice}</span>
             </div>
           )}
 
@@ -199,10 +221,20 @@ export const ReceptionWhatsApp: React.FC = () => {
               recentMessages.map((msg) => {
                 const payload = msg.payload_json || {};
                 const bodyText =
+                  msg.rendered_message ||
                   payload.message_text ||
                   payload.body ||
+                  msg.last_error ||
                   msg.error_message ||
-                  `Template ${msg.template_name || 'direct'}`;
+                  `Template ${msg.template_name || 'direct_message'}`;
+                const st = String(msg.status || 'PENDING').toUpperCase();
+                const isSuccessSt = st === 'SENT' || st === 'DELIVERED' || st === 'READ';
+                const isFailSt = st === 'FAILED' || st === 'PERMANENTLY_FAILED' || st === 'INVALID_RECIPIENT';
+                const badgeCls = isSuccessSt
+                  ? 'text-emerald-700 bg-emerald-50 border-emerald-200/80'
+                  : isFailSt
+                  ? 'text-rose-700 bg-rose-50 border-rose-200/80'
+                  : 'text-amber-700 bg-amber-50 border-amber-200/80';
                 const createdStr = msg.created_at
                   ? new Date(msg.created_at).toLocaleString()
                   : '';
@@ -215,16 +247,25 @@ export const ReceptionWhatsApp: React.FC = () => {
                         </span>
                         <span className="text-xs text-slate-400">• {msg.channel}</span>
                       </div>
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200/80">
-                        <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>{msg.status}</span>
+                      <div className={`flex items-center gap-1.5 text-xs font-extrabold px-2.5 py-0.5 rounded-full border ${badgeCls}`}>
+                        {isFailSt ? (
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                        ) : (
+                          <CheckCheck className={`w-3.5 h-3.5 ${isSuccessSt ? 'text-emerald-600' : 'text-amber-600'}`} />
+                        )}
+                        <span>{st}</span>
                       </div>
                     </div>
-                    <p className="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">
+                    <p className="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium whitespace-pre-wrap">
                       {bodyText}
                     </p>
+                    {msg.last_error && (
+                      <p className="text-[11px] text-rose-600 mt-1.5 font-semibold">
+                        Error: {msg.last_error}
+                      </p>
+                    )}
                     <p className="text-[11px] text-slate-400 mt-2 font-medium">
-                      {createdStr} • Template: {msg.template_name || 'direct'}
+                      {createdStr} • Template: {msg.template_name || 'direct_message'}
                     </p>
                   </div>
                 );

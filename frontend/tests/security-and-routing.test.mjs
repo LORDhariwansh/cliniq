@@ -167,3 +167,29 @@ test('migration 0012 enforces Vault-encrypted WhatsApp/Gemini secret persistence
   assert.ok(routerSrc.includes('update_whatsapp_ai_config_secure'), 'PUT config must call encrypted Vault RPC');
   assert.ok(routerSrc.includes('start_whatsapp_connection_test'), 'Connection test must run server-side Meta Graph check');
 });
+
+test('migration 0013 and direct WhatsApp dispatch handle template_name, 0-prefixed mobile numbers, and rendered_message safely', () => {
+  const m0013 = fs.readFileSync(
+    path.join(repoDir, 'supabase', 'migrations', '202612160013_cliniq_fix_notification_jobs_template_default.sql'),
+    'utf8',
+  );
+  assert.ok(m0013.includes("ALTER COLUMN template_name SET DEFAULT 'direct_message'"), '0013 must set safe default for notification_jobs.template_name');
+
+  const secTs = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', '_shared', 'security.ts'), 'utf8');
+  assert.ok(secTs.includes('^0[6-9]\\d{9}$'), 'normalizeE164 must normalize leading-0 Indian mobile numbers like 07804877448 to +91');
+
+  const sendTs = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'whatsapp-send', 'index.ts'), 'utf8');
+  assert.ok(sendTs.includes('body?.message_text'), 'whatsapp-send must accept message_text from direct UI callers');
+  assert.ok(sendTs.includes('.from("notification_jobs").insert('), 'whatsapp-send must record direct send outcome in notification_jobs');
+  assert.ok(sendTs.includes('template_name: jobTemplateLabel'), 'whatsapp-send must populate non-null template_name');
+
+  const routerSrc = fs.readFileSync(path.join(frontendDir, 'src', 'lib', 'supabaseRouter.ts'), 'utf8');
+  assert.ok(routerSrc.includes('err.httpStatus = resp.status'), 'invokeEdgeFunction must tag HTTP errors cleanly');
+  assert.ok(routerSrc.includes("if (typeof edgeErr?.httpStatus === 'number'"), 'Router must surface real Edge Function / Meta API errors instead of swallowing them');
+  assert.ok(routerSrc.includes('template_name: templateName'), 'Offline queue insert must include non-null template_name');
+
+  const rxWa = fs.readFileSync(path.join(frontendDir, 'src', 'pages', 'reception', 'ReceptionWhatsApp.tsx'), 'utf8');
+  assert.ok(rxWa.includes('msg.rendered_message'), 'Activity log must display notification_jobs.rendered_message');
+  assert.ok(rxWa.includes('msg.last_error'), 'Activity log must surface failed error details');
+  assert.ok(rxWa.includes('template_name: templateType'), 'ReceptionWhatsApp dispatch must pass selected template_name');
+});

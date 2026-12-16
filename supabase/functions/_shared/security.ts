@@ -105,6 +105,8 @@ export function normalizeE164(raw: string | null | undefined): string | null {
   if (!cleaned.startsWith("+")) {
     if (/^[6-9]\d{9}$/.test(cleaned)) {
       cleaned = `+91${cleaned}`;
+    } else if (/^0[6-9]\d{9}$/.test(cleaned)) {
+      cleaned = `+91${cleaned.slice(1)}`;
     } else if (/^\d{10,15}$/.test(cleaned)) {
       cleaned = `+${cleaned}`;
     } else {

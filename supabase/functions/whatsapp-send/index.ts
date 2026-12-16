@@ -317,11 +317,13 @@ serve(async (req: Request) => {
   }
 
   // Enforce 24-hour customer service window for free-form text unless using an approved template
-  const templateName = body?.template_name ? String(body.template_name).trim() : "";
-  const messageText = String(body?.message ?? body?.body ?? "").trim();
-  const isTemplate = action === "send_template" || Boolean(templateName);
+  const rawTemplateName = body?.template_name ? String(body.template_name).trim() : "";
+  const messageText = String(body?.message ?? body?.message_text ?? body?.body ?? "").trim();
+  const useMetaTemplate = action === "send_template" || Boolean(body?.use_meta_template && rawTemplateName);
+  const templateName = useMetaTemplate ? rawTemplateName : "";
+  const jobTemplateLabel = rawTemplateName || String(body?.preset_name ?? "").trim() || (useMetaTemplate ? "meta_template" : "direct_message");
 
-  if (!isTemplate) {
+  if (!useMetaTemplate) {
     if (!messageText) {
       return jsonResponse({ error: "Message text or approved template_name is required" }, 400, req);
     }
@@ -354,7 +356,7 @@ serve(async (req: Request) => {
     documentSignedUrl = signed?.signedUrl ?? null;
   }
 
-  const graphPayload: Record<string, unknown> = isTemplate
+  const graphPayload: Record<string, unknown> = useMetaTemplate
     ? {
         messaging_product: "whatsapp",
         recipient_type: "individual",
@@ -388,6 +390,29 @@ serve(async (req: Request) => {
 
   const result = await dispatchMetaWithRetry(phoneNumberId, accessToken, graphPayload);
   const wamid = result.data?.messages?.[0]?.id ?? null;
+  const safeError = result.error ? String(result.error).replace(/EAAP[A-Za-z0-9]+/g, "[REDACTED_TOKEN]") : null;
+
+  await svc.from("notification_jobs").insert({
+    clinic_id: clinicId,
+    patient_id: effectivePatientId,
+    channel: "WHATSAPP",
+    event_type:
+      action === "send_prescription"
+        ? "PRESCRIPTION_SENT"
+        : useMetaTemplate
+        ? "TEMPLATE_MESSAGE"
+        : "DIRECT_MESSAGE",
+    recipient_phone: recipientE164,
+    template_name: jobTemplateLabel,
+    rendered_message: messageText || `[Template: ${templateName}]`,
+    status: result.ok ? "SENT" : "FAILED",
+    provider_message_id: wamid,
+    sent_at: result.ok ? new Date().toISOString() : null,
+    last_error: result.ok ? null : safeError,
+    retry_count: result.ok ? 0 : 1,
+    max_retries: 3,
+    dedup_key: `wa_send_${crypto.randomUUID()}`,
+  });
 
   if (conversationId) {
     await svc.from("whatsapp_messages").insert({
@@ -396,11 +421,11 @@ serve(async (req: Request) => {
       whatsapp_message_id: wamid,
       direction: "OUTBOUND",
       sender_type: senderType,
-      message_type: isTemplate ? "TEMPLATE" : documentSignedUrl ? "DOCUMENT" : "TEXT",
+      message_type: useMetaTemplate ? "TEMPLATE" : documentSignedUrl ? "DOCUMENT" : "TEXT",
       message_content: messageText || `[Template: ${templateName}]`,
-      structured_payload: { template_name: templateName || null },
+      structured_payload: { template_name: jobTemplateLabel },
       delivery_status: result.ok ? "SENT" : "FAILED",
-      error_message: result.ok ? null : result.error,
+      error_message: result.ok ? null : safeError,
     });
   }
 
@@ -410,12 +435,12 @@ serve(async (req: Request) => {
     action: result.ok ? "WHATSAPP_SENT" : "WHATSAPP_SEND_FAILED",
     entity_type: "WhatsApp",
     entity_id: wamid ?? redactPhone(recipientE164),
-    details: `${action} to ${redactPhone(recipientE164)} (${result.ok ? "SENT" : result.error})`,
+    details: `${action} to ${redactPhone(recipientE164)} (${result.ok ? "SENT" : safeError})`,
   });
 
   if (!result.ok) {
     return jsonResponse(
-      { ok: false, error: result.error || "Meta Cloud API delivery failed", recipient: redactPhone(recipientE164) },
+      { ok: false, error: safeError || "Meta Cloud API delivery failed", recipient: redactPhone(recipientE164) },
       result.status >= 400 && result.status < 500 ? result.status : 502,
       req,
     );

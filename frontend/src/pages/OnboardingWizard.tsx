@@ -68,6 +68,7 @@ const ORDERED_MIGRATIONS = [
   '202612160010_cliniq_harden_rpc_execute_grants.sql',
   '202612160011_cliniq_initial_staff_bootstrap.sql',
   '202612160012_cliniq_vault_whatsapp_secrets.sql',
+  '202612160013_cliniq_fix_notification_jobs_template_default.sql',
 ];
 
 const EDGE_FUNCTIONS = [
@@ -229,7 +230,7 @@ export const OnboardingWizard: React.FC = () => {
   const cliSetupScript = [
     `# 1. Authenticate Supabase CLI (never store token in Git)`,
     `supabase login`,
-    `# 2. Link & push idempotent schema migrations (0001 -> 0012)`,
+    `# 2. Link & push idempotent schema migrations (0001 -> 0013)`,
     `supabase link --project-ref ${projectRef}`,
     `supabase db push`,
     `# 3. Deploy all 5 Edge Functions`,
@@ -434,7 +435,7 @@ export const OnboardingWizard: React.FC = () => {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div className="p-4 rounded-2xl bg-[#F7F8FC] border border-[#E8ECF4] space-y-2">
-              <p className="font-bold text-slate-800">Versioned Idempotent Migrations (0001–0012)</p>
+              <p className="font-bold text-slate-800">Versioned Idempotent Migrations (0001–0013)</p>
               <ul className="space-y-1 font-mono text-[11px] text-slate-600">
                 {ORDERED_MIGRATIONS.map((m) => (
                   <li key={m}>• {m}</li>

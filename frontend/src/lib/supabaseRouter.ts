@@ -166,7 +166,9 @@ async function invokeEdgeFunction(name: string, payload: any): Promise<any> {
 
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(data?.error || data?.message || `Edge Function ${name} returned HTTP ${resp.status}`);
+    const err: any = new Error(data?.error || data?.message || `Edge Function ${name} returned HTTP ${resp.status}`);
+    err.httpStatus = resp.status;
+    throw err;
   }
   return data;
 }
@@ -1024,15 +1026,11 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
 
   // ---------------- NOTIFICATIONS & WHATSAPP AI ----------------
   if (path === '/notifications/status' && method === 'GET') {
-    const ctx = await getMyContext();
-    const { data: cfg } = await client
-      .from('whatsapp_ai_configs')
-      .select('whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id')
-      .eq('clinic_id', ctx.clinicId)
-      .eq('is_deleted', false)
-      .maybeSingle();
+    const { data: cfg } = await client.rpc('get_whatsapp_ai_config_safe');
     return {
-      whatsapp_configured: Boolean(cfg?.whatsapp_enabled && cfg?.whatsapp_phone_number_id),
+      whatsapp_configured: Boolean(
+        cfg?.whatsapp_phone_number_id && cfg?.whatsapp_access_token_configured,
+      ),
       sms_configured: false,
       phone_number_id: cfg?.whatsapp_phone_number_id || '',
       mode: 'SUPABASE_EDGE_CLOUD',
@@ -1067,15 +1065,22 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
 
   if ((path === '/notifications/direct' || path === '/notifications/whatsapp/direct') && method === 'POST') {
     const ctx = await getMyContext();
+    const templateName = String(bodyObj.template_name || bodyObj.preset_name || 'direct_message').trim() || 'direct_message';
     try {
       return await invokeEdgeFunction('whatsapp-send', {
         action: 'direct',
         recipient_phone: bodyObj.recipient_phone,
         message_text: bodyObj.message_text,
+        message: bodyObj.message_text,
+        template_name: templateName,
         patient_id: bodyObj.patient_id || null,
       });
-    } catch {
-      // Queue durable DB notification job if Edge Function isn't unreachable or token not configured yet
+    } catch (edgeErr: any) {
+      // Surface real Edge Function / Meta API / missing-credentials errors immediately;
+      // only queue locally into notification_jobs when offline or Edge Function unreachable.
+      if (typeof edgeErr?.httpStatus === 'number' && edgeErr.httpStatus > 0) {
+        throw edgeErr;
+      }
       const { data, error } = await client
         .from('notification_jobs')
         .insert({
@@ -1084,6 +1089,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
           channel: 'WHATSAPP',
           event_type: 'DIRECT_MESSAGE',
           recipient_phone: bodyObj.recipient_phone,
+          template_name: templateName,
           rendered_message: bodyObj.message_text,
           status: 'PENDING',
           retry_count: 0,
@@ -1093,7 +1099,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
         .select('*')
         .single();
       if (error) throw new Error(error.message);
-      return { queued: true, job: data, note: 'Queued in notification_jobs (configure Meta WhatsApp secrets on Edge Functions for live Cloud API dispatch).' };
+      return { queued: true, job: data, note: 'Queued offline in notification_jobs — will retry when connectivity returns.' };
     }
   }
 
