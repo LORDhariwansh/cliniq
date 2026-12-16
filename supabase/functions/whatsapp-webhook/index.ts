@@ -40,7 +40,7 @@ function extractInboundText(msg: any): string {
 }
 
 const SAFE_WA_CONFIG_COLUMNS =
-  "id, clinic_id, whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id, whatsapp_verify_token, ai_enabled, gemini_model, system_instructions, temperature, auto_create_patient_on_booking, max_ai_turns_before_handover";
+  "id, clinic_id, ai_enabled, gemini_model, system_instructions, supported_languages, temperature, max_history_turns, auto_handover_on_unknown, unknown_threshold, whatsapp_enabled, whatsapp_phone_number_id, whatsapp_business_account_id, whatsapp_verify_token";
 
 async function resolveClinicConfigByWebhookMetadata(
   svc: ReturnType<typeof createServiceClient>,
@@ -48,31 +48,34 @@ async function resolveClinicConfigByWebhookMetadata(
   wabaId?: string,
 ) {
   if (phoneNumberId) {
-    const { data } = await svc
+    const { data, error } = await svc
       .from("whatsapp_ai_configs")
       .select(SAFE_WA_CONFIG_COLUMNS)
       .eq("whatsapp_phone_number_id", phoneNumberId)
       .eq("is_deleted", false)
       .limit(1)
       .maybeSingle();
+    if (error) console.error("[whatsapp-webhook] config phone lookup error:", error.message);
     if (data) return data;
   }
   if (wabaId) {
-    const { data } = await svc
+    const { data, error } = await svc
       .from("whatsapp_ai_configs")
       .select(SAFE_WA_CONFIG_COLUMNS)
       .eq("whatsapp_business_account_id", wabaId)
       .eq("is_deleted", false)
       .limit(1)
       .maybeSingle();
+    if (error) console.error("[whatsapp-webhook] config waba lookup error:", error.message);
     if (data) return data;
   }
   // Only fall back when the project hosts a single clinic configuration cleanly
-  const { data: rows } = await svc
+  const { data: rows, error: fallbackErr } = await svc
     .from("whatsapp_ai_configs")
     .select(SAFE_WA_CONFIG_COLUMNS)
     .eq("is_deleted", false)
     .limit(2);
+  if (fallbackErr) console.error("[whatsapp-webhook] config fallback lookup error:", fallbackErr.message);
   if (rows && rows.length === 1) {
     return rows[0];
   }
@@ -142,56 +145,60 @@ async function generateDeterministicOrGeminiReply(
 
   const geminiKey = (vaultGeminiKey || Deno.env.get("GEMINI_API_KEY") || "").trim();
   if (geminiKey && config?.ai_enabled !== false) {
-    try {
-      const model = config?.gemini_model || "gemini-2.5-flash";
-      // Strictly non-PHI context: public clinic details, doctors, and FAQs ONLY.
-      const systemPrompt = [
-        `You are the polite automated clinic receptionist for "${clinicName}".`,
-        `Supported languages: English, Hindi, Hinglish (reply in the patient's language).`,
-        `Rules:`,
-        `1. NEVER diagnose, prescribe medicines, or offer medical treatment advice.`,
-        `2. Use ONLY the verified clinic details below; never invent fees, hours, or doctor names.`,
-        `3. Keep answers under 450 characters, clear, and polite.`,
-        `4. Offer options: Book appointment, Doctor availability, Fees, Timings, Location, or Talk to receptionist.`,
-        `Clinic Info: Address=${clinic?.address ?? ""}, ${clinic?.city ?? ""}, Phone=${clinic?.phone ?? ""}, Fee=${settings?.currency_symbol ?? "₹"}${settings?.default_consultation_fee ?? 600}, Hours=${JSON.stringify(settings?.working_hours ?? {})}, Maps=${settings?.google_maps_url ?? "N/A"}, Parking=${settings?.parking_info ?? "Available"}.`,
-        `Doctors: ${JSON.stringify(safeDoctors)}`,
-        `FAQs: ${JSON.stringify(faqs ?? [])}`,
-        config?.system_instructions ? `Custom Instructions: ${config.system_instructions}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
+    const candidateModels = Array.from(
+      new Set([config?.gemini_model || "gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]),
+    );
+    // Strictly non-PHI context: public clinic details, doctors, and FAQs ONLY.
+    const systemPrompt = [
+      `You are the polite automated clinic receptionist for "${clinicName}".`,
+      `Supported languages: English, Hindi, Hinglish (reply in the patient's language).`,
+      `Rules:`,
+      `1. NEVER diagnose, prescribe medicines, or offer medical treatment advice.`,
+      `2. Use ONLY the verified clinic details below; never invent fees, hours, or doctor names.`,
+      `3. Keep answers under 450 characters, clear, and polite.`,
+      `4. Offer options: Book appointment, Doctor availability, Fees, Timings, Location, or Talk to receptionist.`,
+      `Clinic Info: Address=${clinic?.address ?? ""}, ${clinic?.city ?? ""}, Phone=${clinic?.phone ?? ""}, Fee=${settings?.currency_symbol ?? "₹"}${settings?.default_consultation_fee ?? 600}, Hours=${JSON.stringify(settings?.working_hours ?? {})}, Maps=${settings?.google_maps_url ?? "N/A"}, Parking=${settings?.parking_info ?? "Available"}.`,
+      `Doctors: ${JSON.stringify(safeDoctors)}`,
+      `FAQs: ${JSON.stringify(faqs ?? [])}`,
+      config?.system_instructions ? `Custom Instructions: ${config.system_instructions}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 9000);
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ role: "user", parts: [{ text: userText.slice(0, 600) }] }],
-            generationConfig: {
-              temperature: Number(config?.temperature ?? 0.3),
-              maxOutputTokens: 280,
-            },
-          }),
-          signal: controller.signal,
-        },
-      );
-      clearTimeout(timeoutId);
+    for (const model of candidateModels) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 9000);
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ role: "user", parts: [{ text: userText.slice(0, 600) }] }],
+              generationConfig: {
+                temperature: Number(config?.temperature ?? 0.3),
+                maxOutputTokens: 320,
+              },
+            }),
+            signal: controller.signal,
+          },
+        );
+        clearTimeout(timeoutId);
 
-      if (resp.ok) {
-        const data = await resp.json();
-        const aiText = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (aiText) {
-          return { reply: aiText, intent: "AI_REPLY", handover: false };
+        if (resp.ok) {
+          const data = await resp.json();
+          const aiText = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (aiText) {
+            return { reply: aiText, intent: "AI_REPLY", handover: false };
+          }
+        } else {
+          console.warn(`[whatsapp-webhook] Gemini model=${model} HTTP ${resp.status}`);
         }
-      } else {
-        console.warn(`[whatsapp-webhook] Gemini HTTP ${resp.status} — using deterministic reply`);
+      } catch {
+        console.warn(`[whatsapp-webhook] Gemini model=${model} request failed`);
       }
-    } catch {
-      console.warn("[whatsapp-webhook] Gemini call unavailable — using deterministic reply");
     }
   }
 
@@ -260,7 +267,13 @@ async function sendMetaTextMessage(
     );
     const json = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      return { ok: false, error: json?.error?.message || `Meta HTTP ${resp.status}` };
+      const eObj = json?.error ?? {};
+      const detail = [
+        eObj.message || `Meta HTTP ${resp.status}`,
+        eObj.code ? `[code ${eObj.code}${eObj.error_subcode ? `/${eObj.error_subcode}` : ""}]` : "",
+        eObj.error_user_msg || eObj.error_data?.details || "",
+      ].filter(Boolean).join(" — ");
+      return { ok: false, error: detail };
     }
     return { ok: true, wamid: json?.messages?.[0]?.id };
   } catch (err: any) {

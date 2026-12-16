@@ -193,3 +193,17 @@ test('migration 0013 and direct WhatsApp dispatch handle template_name, 0-prefix
   assert.ok(rxWa.includes('msg.last_error'), 'Activity log must surface failed error details');
   assert.ok(rxWa.includes('template_name: templateType'), 'ReceptionWhatsApp dispatch must pass selected template_name');
 });
+
+test('whatsapp-webhook selects only valid whatsapp_ai_configs columns and includes Gemini fallback', () => {
+  const wh = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'whatsapp-webhook', 'index.ts'), 'utf8');
+  assert.equal(wh.includes('auto_create_patient_on_booking'), false, 'whatsapp-webhook must not query non-existent auto_create_patient_on_booking column');
+  assert.equal(wh.includes('max_ai_turns_before_handover'), false, 'whatsapp-webhook must not query non-existent max_ai_turns_before_handover column');
+  assert.ok(wh.includes('max_history_turns') && wh.includes('auto_handover_on_unknown'), 'whatsapp-webhook must query real whatsapp_ai_configs columns');
+  assert.ok(wh.includes('"gemini-2.5-flash"'), 'whatsapp-webhook must include fallback Gemini models');
+
+  const m0014 = fs.readFileSync(
+    path.join(repoDir, 'supabase', 'migrations', '202612160014_cliniq_wa_asset_permission_diagnostics.sql'),
+    'utf8',
+  );
+  assert.ok(m0014.includes('whatsapp_business_profile'), '0014 connection test must probe WhatsApp Business Profile to detect missing System User asset permissions');
+});

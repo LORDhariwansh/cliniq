@@ -42,7 +42,16 @@ async function dispatchMetaWithRetry(
       if (resp.ok) {
         return { ok: true, status: resp.status, data: lastData };
       }
-      lastErr = lastData?.error?.message || `Meta HTTP ${resp.status}`;
+      const eObj = lastData?.error ?? {};
+      const detailParts = [
+        eObj.message || `Meta HTTP ${resp.status}`,
+        eObj.code ? `[code ${eObj.code}${eObj.error_subcode ? `/${eObj.error_subcode}` : ""}]` : "",
+        eObj.error_user_msg || eObj.error_data?.details || "",
+      ].filter(Boolean);
+      lastErr = detailParts.join(" — ");
+      if (eObj.code === 100 && String(eObj.message || "").toLowerCase().includes("authorization error")) {
+        lastErr = "Meta Authorization Error (code 100): System User/Token lacks asset permission on your WhatsApp Business Account or phone number. In Meta Business Settings -> Users -> System Users -> Assign Assets -> WhatsApp Accounts, grant Full Control and regenerate token.";
+      }
       if (resp.status !== 429 && resp.status < 500) {
         return { ok: false, status: resp.status, data: lastData, error: lastErr };
       }
@@ -151,7 +160,7 @@ serve(async (req: Request) => {
     }
 
     try {
-      const [resp, permResp] = await Promise.all([
+      const [resp, permResp, profileResp] = await Promise.all([
         fetch(
           `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number,verified_name,quality_rating`,
           { headers: { Authorization: `Bearer ${accessToken}` } },
@@ -160,21 +169,31 @@ serve(async (req: Request) => {
           `https://graph.facebook.com/${META_GRAPH_VERSION}/me/permissions`,
           { headers: { Authorization: `Bearer ${accessToken}` } },
         ).catch(() => null),
+        fetch(
+          `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(phoneNumberId)}/whatsapp_business_profile?fields=about,messaging_product`,
+          { headers: { Authorization: `Bearer ${accessToken}` } },
+        ).catch(() => null),
       ]);
       const meta = await resp.json().catch(() => ({}));
       const permData = permResp ? await permResp.json().catch(() => ({})) : {};
+      const profileData = profileResp ? await profileResp.json().catch(() => ({})) : {};
+      const profileAuthorized = Boolean(profileResp?.ok);
       const grantedPermissions = Array.isArray(permData?.data)
         ? permData.data
             .filter((p: any) => p?.status === "granted" && typeof p?.permission === "string")
             .map((p: any) => String(p.permission))
         : [];
-      const rawErr = String(meta?.error?.message || `Meta Graph API returned HTTP ${resp.status}`);
+      const rawErr = !resp.ok
+        ? String(meta?.error?.message || `Meta Graph API returned HTTP ${resp.status}`)
+        : !profileAuthorized
+        ? `Meta Asset Permission Missing: ${profileData?.error?.message || "System User/Token not assigned to this WhatsApp Business Account"}`
+        : "";
       const safeErr = rawErr.replace(/EAAP[A-Za-z0-9]+/g, "[REDACTED_TOKEN]");
 
       return jsonResponse(
         {
           whatsapp: {
-            status: resp.ok ? "CONNECTED" : "ERROR",
+            status: resp.ok && profileAuthorized ? "CONNECTED" : "ERROR",
             display_phone_number: meta?.display_phone_number ?? null,
             verified_name: meta?.verified_name ?? null,
             quality_rating: meta?.quality_rating ?? null,
@@ -182,11 +201,13 @@ serve(async (req: Request) => {
             token_present: Boolean(accessToken),
             app_secret_configured: appSecretConfigured,
             hmac_ready: appSecretConfigured,
+            messaging_asset_authorized: profileAuthorized,
             permissions_granted: grantedPermissions,
-            http_status: resp.status,
-            message: resp.ok
-              ? `Verified Meta Business number ${meta?.display_phone_number ?? phoneNumberId}${appSecretConfigured ? "" : " (Warning: App Secret not configured for webhook HMAC)"}`
-              : safeErr,
+            http_status: resp.ok && !profileAuthorized ? profileResp?.status : resp.status,
+            message:
+              resp.ok && profileAuthorized
+                ? `Verified Meta Business number ${meta?.display_phone_number ?? phoneNumberId}${appSecretConfigured ? "" : " (Warning: App Secret not configured for webhook HMAC)"}`
+                : safeErr,
           },
           gemini: {
             model: config?.gemini_model ?? "gemini-2.5-flash",
