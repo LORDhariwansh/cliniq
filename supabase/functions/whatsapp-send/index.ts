@@ -363,10 +363,13 @@ serve(async (req: Request) => {
     return jsonResponse({ ok: true, queued_count: queued }, 200, req);
   }
 
-  // Resolve target recipient + conversation if applicable
+  // Resolve target recipient + conversation / document entity if applicable
   let recipientE164 = normalizeE164(body?.recipient_phone ?? body?.to ?? "");
   let conversationId = body?.conversation_id ? String(body.conversation_id) : null;
   let patientId = body?.patient_id ? String(body.patient_id) : null;
+  const reqPrescriptionId = body?.prescription_id ? String(body.prescription_id).trim() : null;
+  const reqPaymentId = body?.payment_id ? String(body.payment_id).trim() : null;
+  const reqInvoiceId = body?.invoice_id ? String(body.invoice_id).trim() : null;
 
   if (conversationId && !recipientE164) {
     const { data: conv } = await svc
@@ -381,6 +384,52 @@ serve(async (req: Request) => {
     }
     recipientE164 = normalizeE164(contactRow.phone_number);
     patientId = patientId ?? contactRow.patient_id ?? null;
+  }
+
+  if (!recipientE164 && reqPrescriptionId) {
+    const { data: rxPat } = await svc
+      .from("prescriptions")
+      .select("patient_id, patients(phone)")
+      .eq("clinic_id", clinicId)
+      .eq("id", reqPrescriptionId)
+      .maybeSingle();
+    if (!rxPat) return jsonResponse({ error: "Prescription not found in clinic" }, 404, req);
+    patientId = patientId ?? String(rxPat.patient_id ?? "");
+    recipientE164 = normalizeE164((rxPat as any)?.patients?.phone ?? "");
+  }
+
+  if (!recipientE164 && reqPaymentId) {
+    const { data: payPat } = await svc
+      .from("payments")
+      .select("patient_id, patients(phone)")
+      .eq("clinic_id", clinicId)
+      .eq("id", reqPaymentId)
+      .maybeSingle();
+    if (!payPat) return jsonResponse({ error: "Payment not found in clinic" }, 404, req);
+    patientId = patientId ?? String(payPat.patient_id ?? "");
+    recipientE164 = normalizeE164((payPat as any)?.patients?.phone ?? "");
+  }
+
+  if (!recipientE164 && reqInvoiceId) {
+    const { data: invPat } = await svc
+      .from("invoices")
+      .select("patient_id, patients(phone)")
+      .eq("clinic_id", clinicId)
+      .eq("id", reqInvoiceId)
+      .maybeSingle();
+    if (!invPat) return jsonResponse({ error: "Invoice not found in clinic" }, 404, req);
+    patientId = patientId ?? String(invPat.patient_id ?? "");
+    recipientE164 = normalizeE164((invPat as any)?.patients?.phone ?? "");
+  }
+
+  if (!recipientE164 && patientId) {
+    const { data: ptRow } = await svc
+      .from("patients")
+      .select("phone")
+      .eq("clinic_id", clinicId)
+      .eq("id", patientId)
+      .maybeSingle();
+    recipientE164 = normalizeE164(ptRow?.phone ?? "");
   }
 
   if (!recipientE164) {
@@ -430,21 +479,29 @@ serve(async (req: Request) => {
   }
 
   // Enforce 24-hour customer service window for free-form text unless using an approved template
+  const isDocAction = ["send_prescription", "send_document", "send_receipt"].includes(action);
   const rawTemplateName = body?.template_name ? String(body.template_name).trim() : "";
-  const messageText = String(body?.message ?? body?.message_text ?? body?.body ?? "").trim();
+  const defaultDocCaption =
+    action === "send_prescription"
+      ? "Hello, please find your signed dermatology prescription PDF attached."
+      : action === "send_receipt"
+      ? "Hello, please find your CLINIQ payment receipt PDF attached."
+      : "Hello, please find your CLINIQ clinic document PDF attached.";
+  const messageText = String(body?.message ?? body?.message_text ?? body?.body ?? "").trim() || (isDocAction ? defaultDocCaption : "");
   const useMetaTemplate = action === "send_template" || Boolean(body?.use_meta_template && rawTemplateName);
   const templateName = useMetaTemplate ? rawTemplateName : "";
-  const jobTemplateLabel = rawTemplateName || String(body?.preset_name ?? "").trim() || (useMetaTemplate ? "meta_template" : "direct_message");
+  const jobTemplateLabel = rawTemplateName || String(body?.preset_name ?? "").trim() || (useMetaTemplate ? "meta_template" : isDocAction ? action : "direct_message");
+
+  const lastInbound = contactConsent?.last_inbound_at
+    ? Date.parse(String(contactConsent.last_inbound_at))
+    : 0;
+  const windowOpen = lastInbound > 0 && Date.now() - lastInbound <= 24 * 60 * 60 * 1000;
 
   if (!useMetaTemplate) {
     if (!messageText) {
       return jsonResponse({ error: "Message text or approved template_name is required" }, 400, req);
     }
-    const lastInbound = contactConsent?.last_inbound_at
-      ? Date.parse(String(contactConsent.last_inbound_at))
-      : 0;
-    const windowOpen = lastInbound > 0 && Date.now() - lastInbound <= 24 * 60 * 60 * 1000;
-    if (!windowOpen && action === "reply_conversation") {
+    if (!windowOpen && (action === "reply_conversation" || isDocAction)) {
       return jsonResponse(
         {
           error: "24-hour WhatsApp customer service window closed. Select an approved Meta template to initiate outreach.",
@@ -456,17 +513,63 @@ serve(async (req: Request) => {
     }
   }
 
-  // Optional signed prescription attachment lookup (private bucket only, short 900s expiry)
+  // Optional signed document attachment lookup (private bucket only, short 900s expiry)
+  // Supports Prescriptions, Consultation Summaries, Invoices, Payment Receipts, and Patient Attachments
   let documentSignedUrl: string | null = null;
-  if (action === "send_prescription" && body?.storage_path) {
-    const storagePath = String(body.storage_path);
-    if (!storagePath.startsWith("clinic/") || storagePath.includes("..")) {
-      return jsonResponse({ error: "Invalid prescription storage path" }, 400, req);
+  let docStoragePath: string | null = body?.storage_path ? String(body.storage_path).trim() : null;
+  let docFilename = String(body?.filename ?? "CLINIQ-Document.pdf");
+  const prescriptionId = reqPrescriptionId;
+  const paymentId = reqPaymentId;
+  const invoiceId = reqInvoiceId;
+
+  if (isDocAction && !docStoragePath && prescriptionId) {
+    const { data: rxMeta } = await svc
+      .from("prescriptions")
+      .select("storage_path, prescription_number, is_signed")
+      .eq("id", prescriptionId)
+      .eq("clinic_id", clinicId)
+      .maybeSingle();
+    if (!rxMeta) {
+      return jsonResponse({ error: "Prescription not found in clinic" }, 404, req);
     }
-    const { data: signed } = await svc.storage
+    if (rxMeta.is_signed === false) {
+      return jsonResponse({ error: "Prescription must be signed by a clinician before sending to patient" }, 400, req);
+    }
+    docStoragePath = rxMeta.storage_path ? String(rxMeta.storage_path) : null;
+    docFilename = `${rxMeta.prescription_number || "Prescription"}.pdf`;
+  } else if (isDocAction && !docStoragePath && paymentId) {
+    const { data: payMeta } = await svc
+      .from("payments")
+      .select("storage_path, payment_number")
+      .eq("id", paymentId)
+      .eq("clinic_id", clinicId)
+      .maybeSingle();
+    docStoragePath = payMeta?.storage_path ? String(payMeta.storage_path) : null;
+    docFilename = `${payMeta?.payment_number || "Receipt"}.pdf`;
+  } else if (isDocAction && !docStoragePath && invoiceId) {
+    const { data: invMeta } = await svc
+      .from("invoices")
+      .select("patient_id, invoice_number")
+      .eq("id", invoiceId)
+      .eq("clinic_id", clinicId)
+      .maybeSingle();
+    if (invMeta) {
+      docStoragePath = `clinic/patients/${invMeta.patient_id}/reports/${invMeta.invoice_number}.pdf`;
+      docFilename = `${invMeta.invoice_number}.pdf`;
+    }
+  }
+
+  if (isDocAction && docStoragePath) {
+    if (!docStoragePath.startsWith("clinic/") || docStoragePath.includes("..")) {
+      return jsonResponse({ error: "Invalid document storage path" }, 400, req);
+    }
+    const { data: signed, error: signErr } = await svc.storage
       .from("cliniq-documents")
-      .createSignedUrl(storagePath, 900);
-    documentSignedUrl = signed?.signedUrl ?? null;
+      .createSignedUrl(docStoragePath, 900);
+    if (signErr || !signed?.signedUrl) {
+      return jsonResponse({ error: "Document PDF has not been generated/uploaded to private storage yet. Open or generate PDF first." }, 404, req);
+    }
+    documentSignedUrl = signed.signedUrl;
   }
 
   const graphPayload: Record<string, unknown> = useMetaTemplate
@@ -478,7 +581,11 @@ serve(async (req: Request) => {
         template: {
           name: templateName,
           language: { code: String(body?.template_language ?? "en_US") },
-          ...(Array.isArray(body?.components) ? { components: body.components } : {}),
+          ...(Array.isArray(body?.components)
+            ? { components: body.components }
+            : documentSignedUrl
+            ? { components: [{ type: "header", parameters: [{ type: "document", document: { link: documentSignedUrl, filename: docFilename } }] }] }
+            : {}),
         },
       }
     : documentSignedUrl
@@ -489,8 +596,8 @@ serve(async (req: Request) => {
         type: "document",
         document: {
           link: documentSignedUrl,
-          caption: messageText || "CLINIQ Prescription",
-          filename: String(body?.filename ?? "CLINIQ-Prescription.pdf"),
+          caption: messageText || (action === "send_receipt" ? "CLINIQ Payment Receipt" : "CLINIQ Clinical Document"),
+          filename: docFilename,
         },
       }
     : {
@@ -505,6 +612,29 @@ serve(async (req: Request) => {
   const wamid = result.data?.messages?.[0]?.id ?? null;
   const safeError = result.error ? String(result.error).replace(/EAAP[A-Za-z0-9]+/g, "[REDACTED_TOKEN]") : null;
 
+  if (prescriptionId) {
+    await svc
+      .from("prescriptions")
+      .update({
+        whatsapp_delivery_status: result.ok ? "SENT" : "FAILED",
+        whatsapp_message_id: wamid,
+        whatsapp_last_error: result.ok ? null : safeError,
+      })
+      .eq("id", prescriptionId)
+      .eq("clinic_id", clinicId);
+  }
+  if (paymentId) {
+    await svc
+      .from("payments")
+      .update({
+        whatsapp_delivery_status: result.ok ? "SENT" : "FAILED",
+        whatsapp_message_id: wamid,
+        whatsapp_last_error: result.ok ? null : safeError,
+      })
+      .eq("id", paymentId)
+      .eq("clinic_id", clinicId);
+  }
+
   await svc.from("notification_jobs").insert({
     clinic_id: clinicId,
     patient_id: effectivePatientId,
@@ -512,6 +642,10 @@ serve(async (req: Request) => {
     event_type:
       action === "send_prescription"
         ? "PRESCRIPTION_SENT"
+        : action === "send_receipt"
+        ? "RECEIPT_SENT"
+        : action === "send_document"
+        ? "DOCUMENT_SENT"
         : useMetaTemplate
         ? "TEMPLATE_MESSAGE"
         : "DIRECT_MESSAGE",

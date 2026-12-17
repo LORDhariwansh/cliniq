@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 import { processSingleAiJob, sweepPendingAiJobs } from "../_shared/whatsapp/jobProcessor.ts";
+import { executePendingAutomationJobs } from "../_shared/automation/executor.ts";
 import {
   authenticateStaffCaller,
   createServiceClient,
@@ -66,10 +67,20 @@ serve(async (req: Request) => {
 
   const aiSweep = await sweepPendingAiJobs(svc, scopedClinicId, 15);
 
-  const { data: enqueued, error: enqErr } = await svc.rpc("enqueue_due_reminders");
+  const { data: sweepRes, error: sweepErr } = await svc.rpc("run_scheduled_automation_sweeps");
+  if (sweepErr) {
+    console.warn("[reminder-worker] run_scheduled_automation_sweeps fallback:", sweepErr.message);
+  }
+  const { data: enqueued, error: enqErr } = sweepErr
+    ? await svc.rpc("enqueue_due_reminders")
+    : { data: sweepRes, error: null };
   if (enqErr) {
     console.warn("[reminder-worker] enqueue_due_reminders warning:", enqErr.message);
   }
+
+  const appBaseUrl =
+    String(reqBody?.app_base_url || req.headers.get("origin") || Deno.env.get("APP_PUBLIC_URL") || "https://cliniq-ai.vercel.app").trim();
+  const automationSummary = await executePendingAutomationJobs(svc, scopedClinicId, appBaseUrl);
 
   const nowIso = new Date().toISOString();
   let query = svc
@@ -288,6 +299,7 @@ serve(async (req: Request) => {
       failed_retrying: failedCount,
       permanently_failed: permanentlyFailed,
       ai_jobs: aiSweep,
+      automation_jobs: automationSummary,
     },
     200,
     req,

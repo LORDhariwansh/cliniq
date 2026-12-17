@@ -16,7 +16,13 @@ import {
 import { FilterPanel, SearchBar } from '../../../components/shared';
 import { ConversationItem, MessageItem } from '../types';
 
-type InboxFilter = 'ALL' | 'UNREAD' | 'ACTIVE' | 'HUMAN_REQUIRED' | 'RESOLVED';
+type InboxFilter = 'ALL' | 'UNREAD' | 'UNASSIGNED' | 'ACTIVE' | 'HUMAN_REQUIRED' | 'RESOLVED';
+
+interface StaffMemberOption {
+  id: string;
+  full_name: string;
+  roles?: string[];
+}
 
 interface WhatsAppInboxTabProps {
   conversations: ConversationItem[];
@@ -33,6 +39,8 @@ interface WhatsAppInboxTabProps {
   onTakeover: (convId: string) => Promise<void>;
   onResumeAI: (convId: string) => Promise<void>;
   onResolve: (convId: string) => Promise<void>;
+  staffList?: StaffMemberOption[];
+  onAssignStaff?: (convId: string, staffUserId: string | null) => Promise<void>;
   simMessage: string;
   onSimMessageChange: (val: string) => void;
   onSimulatePatient: (phone?: string, buttonId?: string, text?: string) => Promise<void>;
@@ -42,6 +50,7 @@ interface WhatsAppInboxTabProps {
 const FILTER_OPTIONS: Array<{ id: InboxFilter; label: string }> = [
   { id: 'ALL', label: 'All' },
   { id: 'UNREAD', label: 'Unread' },
+  { id: 'UNASSIGNED', label: 'Unassigned' },
   { id: 'ACTIVE', label: 'Active' },
   { id: 'HUMAN_REQUIRED', label: 'Waiting for Human' },
   { id: 'RESOLVED', label: 'Closed' },
@@ -62,6 +71,8 @@ export const WhatsAppInboxTab: React.FC<WhatsAppInboxTabProps> = ({
   onTakeover,
   onResumeAI,
   onResolve,
+  staffList = [],
+  onAssignStaff,
   simMessage,
   onSimMessageChange,
   onSimulatePatient,
@@ -78,6 +89,7 @@ export const WhatsAppInboxTab: React.FC<WhatsAppInboxTabProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return conversations.filter((c) => {
       if (inboxFilter === 'UNREAD' && (c.unread_count || 0) <= 0) return false;
+      if (inboxFilter === 'UNASSIGNED' && c.assigned_to) return false;
       if (inboxFilter === 'ACTIVE' && c.status !== 'ACTIVE' && c.status !== 'OPEN') return false;
       if (inboxFilter === 'HUMAN_REQUIRED' && c.status !== 'HUMAN_REQUIRED') return false;
       if (inboxFilter === 'RESOLVED' && c.status !== 'RESOLVED') return false;
@@ -207,6 +219,15 @@ export const WhatsAppInboxTab: React.FC<WhatsAppInboxTabProps> = ({
                           {stateLabel}
                         </span>
                       )}
+                      {c.assigned_staff_name ? (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-700 border border-teal-200">
+                          {c.assigned_staff_name}
+                        </span>
+                      ) : c.status === 'HUMAN_REQUIRED' ? (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                          Unassigned
+                        </span>
+                      ) : null}
                     </div>
                   </button>
                 );
@@ -250,6 +271,21 @@ export const WhatsAppInboxTab: React.FC<WhatsAppInboxTabProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {onAssignStaff && staffList.length > 0 && (
+                    <select
+                      aria-label="Assign conversation to staff member"
+                      value={selectedConv.assigned_to || ''}
+                      onChange={(e) => onAssignStaff(selectedConv.id, e.target.value || null)}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700"
+                    >
+                      <option value="">Unassigned</option>
+                      {staffList.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          Assign: {s.full_name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {selectedConv.ai_enabled ? (
                     <Button
                       size="sm"

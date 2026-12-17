@@ -9,7 +9,14 @@ import {
 import {
   generateAndOpenPrescriptionPdf,
   generateAndOpenInvoicePdf,
+  generateAndOpenPaymentReceiptPdf,
+  imageUrlToDataUrl,
 } from './pdfGenerator';
+import {
+  ensurePaymentReceiptPdfStored,
+  ensurePrescriptionPdfStored,
+  handleExtendedSupabaseRoute,
+} from './supabaseAutomationRoutes';
 
 const CLINICAL_TEMPLATES = [
   {
@@ -359,6 +366,13 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       cancellation_policy_text: bodyObj.cancellation_policy_text,
       lab_test_info: bodyObj.lab_test_info,
       departments: bodyObj.departments,
+      auto_share_prescription_whatsapp: bodyObj.auto_share_prescription_whatsapp,
+      auto_share_receipt_whatsapp: bodyObj.auto_share_receipt_whatsapp,
+      auto_send_checkin_link: bodyObj.auto_send_checkin_link,
+      feedback_delay_minutes: bodyObj.feedback_delay_minutes !== undefined ? Number(bodyObj.feedback_delay_minutes) : undefined,
+      daily_report_time: bodyObj.daily_report_time,
+      owner_report_phone: bodyObj.owner_report_phone,
+      payment_overdue_days: bodyObj.payment_overdue_days !== undefined ? Number(bodyObj.payment_overdue_days) : undefined,
     };
     Object.keys(allowed).forEach((k) => allowed[k] === undefined && delete allowed[k]);
     const { data, error } = await client
@@ -623,6 +637,10 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
 
   // ---------------- APPOINTMENTS ----------------
   if (path === '/appointments/queue' && method === 'GET') {
+    const { data: smartRows, error: smartErr } = await client.rpc('get_smart_waiting_queue', { p_date: null });
+    if (!smartErr && Array.isArray(smartRows)) {
+      return smartRows;
+    }
     const ctx = await getMyContext();
     const todayIso = localTodayIso();
     const { data, error } = await client
@@ -981,8 +999,13 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
   }
 
   if (path === '/prescriptions' && method === 'POST') {
+    const ctx = await getMyContext();
     const { data, error } = await client.rpc('create_prescription_atomic', { p_payload: bodyObj });
     if (error) throw new Error(error.message);
+    if (data?.id) {
+      await ensurePrescriptionPdfStored(client, ctx.clinicId, String(data.id)).catch(() => null);
+      invokeEdgeFunction('reminder-worker', { action: 'process_due' }).catch(() => null);
+    }
     return data;
   }
 
@@ -1042,6 +1065,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
 
   const invPayMatch = path.match(/^\/billing\/invoices\/([0-9a-f-]+)\/payments$/i);
   if (invPayMatch && method === 'POST') {
+    const ctx = await getMyContext();
     const { data, error } = await client.rpc('record_payment_atomic', {
       p_invoice_id: invPayMatch[1],
       p_amount: Number(bodyObj.amount || 0),
@@ -1050,6 +1074,10 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       p_notes: bodyObj.notes || null,
     });
     if (error) throw new Error(error.message);
+    if (data?.id) {
+      await ensurePaymentReceiptPdfStored(client, ctx.clinicId, String(data.id)).catch(() => null);
+      invokeEdgeFunction('reminder-worker', { action: 'process_due' }).catch(() => null);
+    }
     return data;
   }
 
@@ -1388,14 +1416,33 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     const st = query.get('status');
     let req = client
       .from('whatsapp_conversations')
-      .select('*, whatsapp_contacts(phone_number, whatsapp_name, patient_id, consent_status, preferred_language)')
+      .select('*, whatsapp_contacts(phone_number, whatsapp_name, patient_id, consent_status, preferred_language), assigned_user:users!whatsapp_conversations_assigned_to_fkey(full_name)')
       .eq('clinic_id', ctx.clinicId)
       .eq('is_deleted', false)
       .order('last_message_at', { ascending: false })
       .limit(100);
     if (st && st !== 'ALL') req = req.eq('status', st);
     const { data, error } = await req;
-    if (error) throw new Error(error.message);
+    if (error) {
+      // Fallback safely if FK hint differs on older deployments
+      const { data: fallback, error: fbErr } = await client
+        .from('whatsapp_conversations')
+        .select('*, whatsapp_contacts(phone_number, whatsapp_name, patient_id, consent_status, preferred_language)')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('is_deleted', false)
+        .order('last_message_at', { ascending: false })
+        .limit(100);
+      if (fbErr) throw new Error(fbErr.message);
+      return (fallback || []).map((c: any) => ({
+        ...c,
+        contact_phone: c.whatsapp_contacts?.phone_number || '',
+        contact_name: c.whatsapp_contacts?.whatsapp_name || 'Patient',
+        patient_id: c.whatsapp_contacts?.patient_id || null,
+        preferred_language: c.whatsapp_contacts?.preferred_language || c.conversation_state?.language || 'en',
+        last_message_preview: c.last_message_preview || c.conversation_state?.last_reply_preview || '',
+        assigned_staff_name: null,
+      }));
+    }
     return (data || []).map((c: any) => ({
       ...c,
       contact_phone: c.whatsapp_contacts?.phone_number || '',
@@ -1403,6 +1450,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       patient_id: c.whatsapp_contacts?.patient_id || null,
       preferred_language: c.whatsapp_contacts?.preferred_language || c.conversation_state?.language || 'en',
       last_message_preview: c.last_message_preview || c.conversation_state?.last_reply_preview || '',
+      assigned_staff_name: c.assigned_user?.full_name || null,
     }));
   }
 
@@ -1465,6 +1513,24 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       .update({ status: 'RESOLVED', unread_count: 0 })
       .eq('clinic_id', ctx.clinicId)
       .eq('id', convResolveMatch[1])
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  }
+
+  const convAssignMatch = path.match(/^\/whatsapp-ai\/conversations\/([0-9a-f-]+)\/assign$/i);
+  if (convAssignMatch && method === 'POST') {
+    const ctx = await getMyContext();
+    const targetUserId = bodyObj.user_id === null ? null : String(bodyObj.user_id || ctx.userId);
+    const { data, error } = await client
+      .from('whatsapp_conversations')
+      .update({
+        assigned_to: targetUserId,
+        ...(targetUserId ? { ai_enabled: false, status: 'HUMAN_REQUIRED', handover_reason: 'STAFF_ASSIGNED' } : {}),
+      })
+      .eq('clinic_id', ctx.clinicId)
+      .eq('id', convAssignMatch[1])
       .select('*')
       .single();
     if (error) throw new Error(error.message);
@@ -1652,6 +1718,8 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
 
   const sendRxMatch = path.match(/^\/whatsapp-ai\/notifications\/send-prescription\/([0-9a-f-]+)$/i);
   if (sendRxMatch && method === 'POST') {
+    const ctx = await getMyContext();
+    await ensurePrescriptionPdfStored(client, ctx.clinicId, sendRxMatch[1]).catch(() => null);
     return await invokeEdgeFunction('whatsapp-send', {
       action: 'send_prescription',
       prescription_id: sendRxMatch[1],
@@ -1977,6 +2045,17 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     return data;
   }
 
+  const extCtx = await getMyContext().catch(() => null);
+  if (extCtx) {
+    const extResult = await handleExtendedSupabaseRoute(path, method, bodyObj, query, {
+      userId: extCtx.userId,
+      clinicId: extCtx.clinicId,
+      roles: extCtx.roles,
+      isSuperuser: extCtx.roles.includes('ADMIN'),
+    });
+    if (extResult !== undefined) return extResult;
+  }
+
   throw new Error(`Unhandled route in Supabase client router: ${method} ${path}`);
 }
 
@@ -1992,13 +2071,13 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
     const [{ data: rx, error: rxErr }, { data: clinic }] = await Promise.all([
       client
         .from('prescriptions')
-        .select('*, patients(id, patient_id, full_name, age, gender), doctors(full_name, qualification, registration_number), prescription_items(*)')
+        .select('*, patients(id, patient_id, full_name, age, gender), doctors(full_name, qualification, registration_number, signature_image_url), prescription_items(*), encounters(follow_up_date)')
         .eq('clinic_id', ctx.clinicId)
         .eq('id', rxPdfMatch[1])
         .single(),
       client
         .from('clinics')
-        .select('name, address, phone, email, clinic_settings(prescription_footer)')
+        .select('name, address, phone, email, logo_url, clinic_settings(prescription_footer)')
         .eq('id', ctx.clinicId)
         .single(),
     ]);
@@ -2006,6 +2085,13 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
     const footer = Array.isArray((clinic as any)?.clinic_settings)
       ? (clinic as any).clinic_settings[0]?.prescription_footer
       : (clinic as any)?.clinic_settings?.prescription_footer;
+    const followUpDate = Array.isArray((rx as any).encounters)
+      ? (rx as any).encounters[0]?.follow_up_date
+      : (rx as any).encounters?.follow_up_date;
+    const [clinicLogoDataUrl, docSigDataUrl] = await Promise.all([
+      imageUrlToDataUrl((clinic as any)?.logo_url),
+      imageUrlToDataUrl((rx as any).doctors?.signature_image_url),
+    ]);
 
     await generateAndOpenPrescriptionPdf({
       id: rx.id,
@@ -2023,11 +2109,63 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
       general_advice: rx.general_advice,
       investigations_advised: rx.investigations_advised,
       follow_up_days: rx.follow_up_days,
+      follow_up_date: followUpDate || undefined,
+      is_signed: rx.is_signed !== false,
       items: rx.prescription_items || [],
       clinic_name: clinic?.name,
       clinic_address: clinic?.address,
       clinic_phone: clinic?.phone,
       clinic_email: clinic?.email,
+      clinic_logo_data_url: clinicLogoDataUrl,
+      doctor_signature_data_url: docSigDataUrl,
+      footer,
+    });
+    return;
+  }
+
+  // 2. Payment Receipt PDF -> generate or open from private `cliniq-documents`
+  const payPdfMatch = path.match(/^\/billing\/payments\/([0-9a-f-]+)\/pdf$/i);
+  if (payPdfMatch) {
+    const ctx = await getMyContext();
+    const [{ data: pay, error: payErr }, { data: clinic }] = await Promise.all([
+      client
+        .from('payments')
+        .select('*, patients(id, patient_id, full_name, phone), invoices(invoice_number, total_amount, amount_paid, balance_amount)')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('id', payPdfMatch[1])
+        .single(),
+      client
+        .from('clinics')
+        .select('name, address, phone, tax_id, clinic_settings(invoice_footer)')
+        .eq('id', ctx.clinicId)
+        .single(),
+    ]);
+    if (payErr || !pay) throw new Error(payErr?.message || 'Payment receipt not found');
+    const footer = Array.isArray((clinic as any)?.clinic_settings)
+      ? (clinic as any).clinic_settings[0]?.invoice_footer
+      : (clinic as any)?.clinic_settings?.invoice_footer;
+
+    await generateAndOpenPaymentReceiptPdf({
+      id: pay.id,
+      payment_number: pay.payment_number,
+      payment_date: pay.payment_date,
+      invoice_number: (pay as any).invoices?.invoice_number || 'INV',
+      invoice_total: Number((pay as any).invoices?.total_amount ?? pay.amount ?? 0),
+      amount_paid_now: Number(pay.amount || 0),
+      total_paid_to_date: Number((pay as any).invoices?.amount_paid ?? pay.amount ?? 0),
+      balance_due: Number((pay as any).invoices?.balance_amount ?? 0),
+      payment_method: pay.payment_method || 'Cash',
+      transaction_reference: pay.transaction_reference || undefined,
+      notes: pay.notes || undefined,
+      is_refund: Boolean(pay.is_refund),
+      patient_id: pay.patient_id,
+      patient_name: (pay as any).patients?.full_name || 'Patient',
+      patient_code: (pay as any).patients?.patient_id,
+      patient_phone: (pay as any).patients?.phone,
+      clinic_name: clinic?.name,
+      clinic_address: clinic?.address,
+      clinic_phone: clinic?.phone,
+      clinic_tax_id: clinic?.tax_id,
       footer,
     });
     return;
@@ -2081,8 +2219,8 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
     return;
   }
 
-  // 3. Patient Attachment Download via 60-sec Signed URL
-  const attMatch = path.match(/^\/patients\/attachments\/([0-9a-f-]+)\/file$/i);
+  // 4. Patient Attachment Download via 60-sec Signed URL
+  const attMatch = path.match(/^\/patients\/attachments\/([0-9a-f-]+)\/(?:file|download)$/i);
   if (attMatch) {
     const ctx = await getMyContext();
     const { data: att, error } = await client

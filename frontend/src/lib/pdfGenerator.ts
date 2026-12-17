@@ -82,7 +82,42 @@ export interface PrescriptionPdfInput {
   clinic_address?: string;
   clinic_phone?: string;
   clinic_email?: string;
+  clinic_logo_data_url?: string;
+  doctor_signature_data_url?: string;
+  follow_up_date?: string;
+  is_signed?: boolean;
   footer?: string;
+}
+
+function tryAddImage(doc: jsPDF, dataUrl: string | undefined | null, x: number, y: number, w: number, h: number): boolean {
+  if (!dataUrl || typeof dataUrl !== 'string') return false;
+  if (!dataUrl.startsWith('data:image/')) return false;
+  try {
+    const fmt = dataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+    doc.addImage(dataUrl, fmt, x, y, w, h);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function imageUrlToDataUrl(url?: string | null): Promise<string | undefined> {
+  if (!url) return undefined;
+  if (url.startsWith('data:image/')) return url;
+  if (!/^https?:\/\//i.test(url)) return undefined;
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) return undefined;
+    const blob = await resp.blob();
+    return await new Promise<string | undefined>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+      reader.onerror = () => resolve(undefined);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 export function buildPrescriptionPdfBlob(data: PrescriptionPdfInput): Blob {
@@ -94,19 +129,22 @@ export function buildPrescriptionPdfBlob(data: PrescriptionPdfInput): Blob {
   doc.setFillColor(15, 157, 145);
   doc.rect(0, 0, pageWidth, 4, 'F');
 
+  const logoAdded = tryAddImage(doc, data.clinic_logo_data_url, 15, y, 16, 16);
+  const textX = logoAdded ? 35 : 15;
+
   // Header
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(17);
   doc.setTextColor(15, 157, 145);
-  doc.text(data.clinic_name || 'CLINIQ Dermatology & Hair Clinic', 15, y + 4);
+  doc.text(data.clinic_name || 'CLINIQ Dermatology & Hair Clinic', textX, y + 4);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(90, 102, 122);
-  doc.text(data.clinic_address || 'CLINIQ – Clinic Management System', 15, y + 10);
+  doc.text(data.clinic_address || 'CLINIQ – Clinic Management System', textX, y + 10);
   doc.text(
     `Phone: ${data.clinic_phone || '-'}   |   Email: ${data.clinic_email || '-'}`,
-    15,
+    textX,
     y + 15
   );
 
@@ -261,15 +299,18 @@ export function buildPrescriptionPdfBlob(data: PrescriptionPdfInput): Blob {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(15, 118, 110);
-  doc.text(
-    `Recommended Review Follow-Up: ${
-      data.follow_up_days && data.follow_up_days > 0 ? `After ${data.follow_up_days} days` : 'As advised'
-    }`,
-    15,
-    footerY + 2
-  );
+  const followLabel =
+    data.follow_up_date
+      ? `Scheduled on ${data.follow_up_date}`
+      : data.follow_up_days && data.follow_up_days > 0
+      ? `After ${data.follow_up_days} days`
+      : 'No follow-up required';
+  doc.text(`Recommended Review Follow-Up: ${followLabel}`, 15, footerY + 2);
+
+  tryAddImage(doc, data.doctor_signature_data_url, 146, footerY - 14, 38, 12);
   doc.setTextColor(32, 36, 58);
-  doc.text(`${data.doctor_name} (Digitally Signed)`, 132, footerY + 2);
+  const sigBadge = data.is_signed === false ? 'Draft — Unsigned' : 'Digitally Signed';
+  doc.text(`${data.doctor_name} (${sigBadge})`, 128, footerY + 2);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
@@ -281,6 +322,15 @@ export function buildPrescriptionPdfBlob(data: PrescriptionPdfInput): Blob {
   );
 
   return doc.output('blob');
+}
+
+export async function persistPrescriptionPdfToStorage(
+  data: PrescriptionPdfInput
+): Promise<{ storagePath: string; quotaWarning?: string }> {
+  const blob = buildPrescriptionPdfBlob(data);
+  const path = `clinic/patients/${data.patient_id}/prescriptions/${data.prescription_number}.pdf`;
+  const uploaded = await uploadPrivateDocument(path, blob, 'application/pdf', true);
+  return { storagePath: uploaded.storagePath, quotaWarning: uploaded.quotaWarning };
 }
 
 export async function generateAndOpenPrescriptionPdf(
@@ -472,4 +522,279 @@ export async function generateAndOpenInvoicePdf(
     setTimeout(() => URL.revokeObjectURL(localUrl), 60000);
     return { storagePath: path, signedUrl: localUrl };
   }
+}
+
+export interface PaymentReceiptPdfInput {
+  id?: string;
+  payment_number: string;
+  payment_date: string;
+  invoice_number: string;
+  invoice_total: number;
+  amount_paid_now: number;
+  total_paid_to_date: number;
+  balance_due: number;
+  payment_method: string;
+  transaction_reference?: string;
+  notes?: string;
+  is_refund?: boolean;
+  patient_id: string;
+  patient_name: string;
+  patient_code?: string;
+  patient_phone?: string;
+  clinic_name?: string;
+  clinic_address?: string;
+  clinic_phone?: string;
+  clinic_tax_id?: string;
+  footer?: string;
+}
+
+export function buildPaymentReceiptPdfBlob(rec: PaymentReceiptPdfInput): Blob {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  let y = 14;
+
+  doc.setFillColor(32, 178, 107);
+  doc.rect(0, 0, pageWidth, 4, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(17);
+  doc.setTextColor(32, 36, 58);
+  doc.text(rec.clinic_name || 'CLINIQ Dermatology & Hair Clinic', 15, y + 4);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(90, 102, 122);
+  doc.text(rec.clinic_address || 'CLINIQ – Clinic Management System', 15, y + 10);
+  doc.text(
+    `Phone: ${rec.clinic_phone || '-'}${rec.clinic_tax_id ? `   |   GSTIN: ${rec.clinic_tax_id}` : ''}`,
+    15,
+    y + 15
+  );
+
+  doc.setFillColor(236, 253, 245);
+  doc.roundedRect(136, y - 2, 59, 20, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(5, 150, 105);
+  doc.text(rec.is_refund ? 'REFUND RECEIPT' : 'PAYMENT RECEIPT', 140, y + 5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(`${rec.payment_number}`, 140, y + 11);
+  doc.text(`Date: ${rec.payment_date}`, 140, y + 16);
+
+  y += 26;
+  doc.setFillColor(247, 249, 252);
+  doc.roundedRect(15, y, pageWidth - 30, 20, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(32, 36, 58);
+  doc.text(`Received From: ${rec.patient_name}`, 19, y + 7);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(`Patient ID: ${rec.patient_code || '-'}   |   Phone: ${rec.patient_phone || '-'}`, 19, y + 13);
+
+  y += 28;
+  doc.setDrawColor(220, 228, 240);
+  doc.roundedRect(15, y, pageWidth - 30, 56, 3, 3, 'S');
+
+  const lines: Array<[string, string, boolean?]> = [
+    ['Reference Invoice #', rec.invoice_number],
+    ['Payment Mode', rec.payment_method || 'Cash'],
+    ['Transaction Reference', rec.transaction_reference || 'Front-desk settlement'],
+    ['Invoice Grand Total', formatInr(rec.invoice_total)],
+    [rec.is_refund ? 'Refund Amount' : 'Amount Received Now', formatInr(rec.amount_paid_now), true],
+    ['Total Paid To Date', formatInr(rec.total_paid_to_date)],
+    ['Remaining Balance Due', formatInr(rec.balance_due)],
+  ];
+
+  let lineY = y + 9;
+  lines.forEach(([lbl, val, highlight]) => {
+    doc.setFont('helvetica', highlight ? 'bold' : 'normal');
+    doc.setFontSize(highlight ? 10.5 : 9.5);
+    doc.setTextColor(highlight ? 5 : 51, highlight ? 150 : 65, highlight ? 105 : 85);
+    doc.text(lbl, 22, lineY);
+    doc.setFont('helvetica', 'bold');
+    doc.text(val, 145, lineY);
+    lineY += 7;
+  });
+
+  if (rec.notes) {
+    y += 66;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Notes: ${rec.notes}`, 15, y);
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(120, 130, 145);
+  doc.text(rec.footer || 'CLINIQ – Authorized Clinic Payment Receipt. Computer generated.', 15, 286);
+
+  return doc.output('blob');
+}
+
+export async function persistPaymentReceiptPdfToStorage(
+  rec: PaymentReceiptPdfInput
+): Promise<{ storagePath: string }> {
+  const blob = buildPaymentReceiptPdfBlob(rec);
+  const path = `clinic/patients/${rec.patient_id}/receipts/${rec.payment_number}.pdf`;
+  await uploadPrivateDocument(path, blob, 'application/pdf', true);
+  return { storagePath: path };
+}
+
+export async function generateAndOpenPaymentReceiptPdf(
+  rec: PaymentReceiptPdfInput
+): Promise<{ storagePath: string; signedUrl: string }> {
+  const blob = buildPaymentReceiptPdfBlob(rec);
+  const path = `clinic/patients/${rec.patient_id}/receipts/${rec.payment_number}.pdf`;
+  try {
+    await uploadPrivateDocument(path, blob, 'application/pdf', true);
+    const signedUrl = await getSignedDocumentUrl(path, 120);
+    window.open(signedUrl, '_blank', 'noopener,noreferrer');
+    return { storagePath: path, signedUrl };
+  } catch {
+    const localUrl = URL.createObjectURL(blob);
+    window.open(localUrl, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(localUrl), 60000);
+    return { storagePath: path, signedUrl: localUrl };
+  }
+}
+
+export interface ConsultationSummaryPdfInput {
+  encounter_date: string;
+  patient_name: string;
+  patient_code?: string;
+  doctor_name: string;
+  chief_complaint?: string;
+  assessment?: string;
+  treatment_plan?: string;
+  follow_up_instructions?: string;
+  follow_up_date?: string;
+  clinic_name?: string;
+}
+
+export function buildConsultationSummaryPdfBlob(c: ConsultationSummaryPdfInput): Blob {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  let y = 16;
+
+  doc.setFillColor(15, 157, 145);
+  doc.rect(0, 0, pageWidth, 4, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text(c.clinic_name || 'CLINIQ Clinic — Consultation Summary', 15, y);
+  y += 8;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(`Patient: ${c.patient_name} (${c.patient_code || '-'})   |   Doctor: ${c.doctor_name}   |   Date: ${c.encounter_date}`, 15, y);
+  y += 10;
+
+  const sections: Array<[string, string | undefined]> = [
+    ['Chief Complaint', c.chief_complaint],
+    ['Clinical Assessment / Diagnosis', c.assessment],
+    ['Treatment & Care Plan', c.treatment_plan],
+    ['Follow-Up Instructions', c.follow_up_instructions || (c.follow_up_date ? `Review on ${c.follow_up_date}` : 'As advised')],
+  ];
+  sections.forEach(([title, body]) => {
+    if (!body) return;
+    doc.setFont('helvetica', 'bold');
+    doc.text(title, 15, y);
+    y += 5;
+    doc.setFont('helvetica', 'normal');
+    const wrapped = doc.splitTextToSize(body, pageWidth - 30);
+    doc.text(wrapped, 15, y);
+    y += wrapped.length * 5 + 5;
+  });
+
+  return doc.output('blob');
+}
+
+export interface OwnerReportPdfInput {
+  clinic_name: string;
+  report_date: string;
+  timezone: string;
+  appointments_total: number;
+  appointments_completed: number;
+  appointments_cancelled: number;
+  appointments_no_show: number;
+  consultations_count: number;
+  new_patients_count: number;
+  total_billed: number;
+  total_collected: number;
+  cash_collected: number;
+  upi_collected: number;
+  card_collected: number;
+  pending_payments_total: number;
+  overdue_invoices_count: number;
+  low_stock_count: number;
+  expiring_batches_count: number;
+  whatsapp_conversations_count: number;
+  human_handoffs_count: number;
+  feedback_avg_rating?: number | null;
+  feedback_count?: number;
+}
+
+export function buildOwnerReportPdfBlob(r: OwnerReportPdfInput): Blob {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  let y = 16;
+
+  doc.setFillColor(32, 36, 58);
+  doc.rect(0, 0, pageWidth, 4, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(17);
+  doc.setTextColor(32, 36, 58);
+  doc.text(`${r.clinic_name || 'CLINIQ'} — Daily Owner Report`, 15, y);
+  y += 6;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Date: ${r.report_date}   |   Timezone: ${r.timezone || 'Asia/Kolkata'}`, 15, y);
+  y += 10;
+
+  const metrics: Array<[string, string]> = [
+    ['Total Appointments Scheduled', String(r.appointments_total)],
+    ['Completed Consultations', `${r.appointments_completed} appts / ${r.consultations_count} EMRs`],
+    ['Cancelled / No-Show', `${r.appointments_cancelled} cancelled / ${r.appointments_no_show} no-show`],
+    ['New Patients Registered', String(r.new_patients_count)],
+    ['Total Billed Today', formatInr(r.total_billed)],
+    ['Total Collected Today', formatInr(r.total_collected)],
+    ['Collection Split (Cash / UPI / Card)', `${formatInr(r.cash_collected)} / ${formatInr(r.upi_collected)} / ${formatInr(r.card_collected)}`],
+    ['Total Pending Receivables', `${formatInr(r.pending_payments_total)} (${r.overdue_invoices_count} overdue)`],
+    ['Inventory Alerts (Low / Expiring 30d)', `${r.low_stock_count} low stock / ${r.expiring_batches_count} expiring`],
+    ['WhatsApp Conversations & Handoffs', `${r.whatsapp_conversations_count} chats (${r.human_handoffs_count} waiting human)`],
+    ['Patient Feedback Rating', r.feedback_count ? `${r.feedback_avg_rating ?? '-'}/5 (${r.feedback_count} responses)` : 'No ratings submitted'],
+  ];
+
+  doc.setTextColor(32, 36, 58);
+  metrics.forEach(([k, v], idx) => {
+    if (idx % 2 === 0) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(15, y - 4, pageWidth - 30, 8, 'F');
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.text(k, 19, y + 1);
+    doc.setFont('helvetica', 'normal');
+    doc.text(v, 118, y + 1);
+    y += 9;
+  });
+
+  doc.setFontSize(7.5);
+  doc.setTextColor(120, 130, 145);
+  doc.text('Executive non-PHI summary generated by CLINIQ Automation Engine.', 15, 286);
+  return doc.output('blob');
+}
+
+export function downloadOwnerReportPdf(r: OwnerReportPdfInput) {
+  const blob = buildOwnerReportPdfBlob(r);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `CLINIQ_Owner_Report_${r.report_date}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }

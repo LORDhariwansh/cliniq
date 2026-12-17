@@ -14,7 +14,7 @@ import { Tabs } from '../../../components/ui/Tabs';
 import { useToast } from '../../../components/ui/ToastNotification';
 
 const WAITING_SET = new Set(['WAITING', 'ARRIVED', 'CHECKED_IN', 'BOOKED', 'CONFIRMED', 'SCHEDULED', 'RESCHEDULED']);
-const SKIPPED_SET = new Set(['NO_SHOW', 'CANCELLED']);
+const SKIPPED_SET = new Set(['SKIPPED', 'NO_SHOW', 'CANCELLED']);
 
 export const DoctorQueuePage: React.FC = () => {
   const navigate = useNavigate();
@@ -161,9 +161,13 @@ export const DoctorQueuePage: React.FC = () => {
                   token_number: item.token_number,
                   patient_name: item.patient_name,
                   patient_phone: item.patient_phone,
+                  doctor_name: item.doctor_name,
                   appointment_time: item.start_time ? String(item.start_time).slice(0, 5) : 'Walk-in',
                   visit_reason: item.chief_complaint || item.appointment_type,
                   status: item.status,
+                  estimated_wait_minutes: WAITING_SET.has(st) ? item.estimated_wait_minutes : undefined,
+                  queue_position: WAITING_SET.has(st) ? item.queue_position : undefined,
+                  checkin_method: item.checkin_method,
                 }}
                 actions={
                   <>
@@ -181,7 +185,7 @@ export const DoctorQueuePage: React.FC = () => {
                         variant="outline"
                         size="sm"
                         leftIcon={<SkipForward className="w-3.5 h-3.5" />}
-                        onClick={() => handleTransition(item, 'NO_SHOW', 'Moved to Skipped')}
+                        onClick={() => handleTransition(item, 'SKIPPED', 'Moved to Skipped')}
                       >
                         Skip
                       </Button>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Building2, CalendarClock, Clock, Lock, Save, User } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Bell, Bot, Building2, CalendarClock, Clock, Lock, Save, User } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { apiRequest } from '../../../lib/api';
 import { ClinicInfo, ClinicSettings } from '../../../types';
@@ -10,15 +11,22 @@ import { ErrorState } from '../../../components/ui/ErrorState';
 import { LoadingSkeleton } from '../../../components/ui/LoadingSkeleton';
 import { Tabs } from '../../../components/ui/Tabs';
 import { useToast } from '../../../components/ui/ToastNotification';
+import { AutomationCentrePanel } from '../../automation/AutomationCentrePanel';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export const ReceptionSettingsPage: React.FC = () => {
   const { user, hasRole } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { notify } = useToast();
   const isAdmin = hasRole('ADMIN');
 
-  const [activeTab, setActiveTab] = useState<'clinic' | 'profile' | 'notifications' | 'hours' | 'appointments'>('clinic');
+  const initialTab = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<'clinic' | 'profile' | 'notifications' | 'hours' | 'appointments' | 'automation'>(
+    initialTab === 'automation' || initialTab === 'notifications' || initialTab === 'hours' || initialTab === 'appointments' || initialTab === 'profile'
+      ? initialTab
+      : 'clinic',
+  );
   const [clinic, setClinic] = useState<ClinicInfo | null>(null);
   const [settings, setSettings] = useState<ClinicSettings | null>(null);
   const [waConfig, setWaConfig] = useState<any>(null);
@@ -169,18 +177,24 @@ export const ReceptionSettingsPage: React.FC = () => {
           <Tabs
             variant="underline"
             activeId={activeTab}
-            onChange={setActiveTab}
+            onChange={(next) => {
+              setActiveTab(next);
+              setSearchParams(next === 'clinic' ? {} : { tab: next });
+            }}
             items={[
               { id: 'clinic', label: 'Clinic Profile', icon: <Building2 className="w-3.5 h-3.5" /> },
               { id: 'profile', label: 'Reception Profile', icon: <User className="w-3.5 h-3.5" /> },
               { id: 'notifications', label: 'Notifications', icon: <Bell className="w-3.5 h-3.5" /> },
               { id: 'hours', label: 'Working Hours', icon: <Clock className="w-3.5 h-3.5" /> },
               { id: 'appointments', label: 'Appointment Settings', icon: <CalendarClock className="w-3.5 h-3.5" /> },
+              { id: 'automation', label: 'Automation Centre', icon: <Bot className="w-3.5 h-3.5" /> },
             ]}
           />
         </div>
 
         <div className="p-6">
+          {activeTab === 'automation' && <AutomationCentrePanel isAdmin={isAdmin} />}
+
           {activeTab === 'clinic' && clinic && (
             <form onSubmit={saveClinic} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -115,7 +115,9 @@ export const DoctorConsultation: React.FC = () => {
   const [bodyPins, setBodyPins] = useState<BodyPin[]>([]);
   const [medicines, setMedicines] = useState<MedicineItem[]>([]);
   const [generalAdvice, setGeneralAdvice] = useState('Gentle cleanser twice daily. Broad-spectrum SPF 50 sunscreen in the morning.');
-  const [followupDays, setFollowupDays] = useState(14);
+  const [followupDays, setFollowupDays] = useState<number>(15);
+  const [followupMode, setFollowupMode] = useState<'none' | '3' | '7' | '15' | '30' | 'custom'>('15');
+  const [customFollowupDate, setCustomFollowupDate] = useState<string>('');
   const [sendWhatsappRx, setSendWhatsappRx] = useState(true);
 
   // Photo Upload State
@@ -406,7 +408,20 @@ export const DoctorConsultation: React.FC = () => {
     setIsFinishing(true);
     try {
       const todayIso = getLocalTodayIso();
-      const followDateIso = followupDays > 0 ? addDaysIso(followupDays) : null;
+      const effectiveFollowupDays =
+        followupMode === 'none'
+          ? 0
+          : followupMode === 'custom' && customFollowupDate
+          ? Math.max(0, Math.round((new Date(`${customFollowupDate}T00:00:00`).getTime() - new Date(`${todayIso}T00:00:00`).getTime()) / 86400000))
+          : Math.max(0, Number(followupDays) || 0);
+      const followDateIso =
+        followupMode === 'none'
+          ? null
+          : followupMode === 'custom'
+          ? customFollowupDate || null
+          : effectiveFollowupDays > 0
+          ? addDaysIso(effectiveFollowupDays)
+          : null;
 
       // 1. Save Consultation EMR Encounter (matches EncounterCreate schema)
       const encounterPayload = {
@@ -420,7 +435,7 @@ export const DoctorConsultation: React.FC = () => {
         allergies: patient.allergies,
         assessment: provisionalDiagnosis.trim(),
         treatment_plan: generalAdvice.trim() || null,
-        follow_up_instructions: followupDays > 0 ? `Review after ${followupDays} days` : null,
+        follow_up_instructions: followDateIso ? `Review on ${followDateIso} (${effectiveFollowupDays} days)` : null,
         follow_up_date: followDateIso,
         examination_findings: examFindings.trim()
           ? [{ clinician_observations: examFindings.trim(), body_location: 'Primary affected site' }]
@@ -457,7 +472,7 @@ export const DoctorConsultation: React.FC = () => {
         prescription_date: todayIso,
         diagnosis_summary: provisionalDiagnosis.trim(),
         general_advice: generalAdvice.trim() || null,
-        follow_up_days: Number(followupDays) || 14,
+        follow_up_days: effectiveFollowupDays,
         items: validMeds.map((m) => ({
           medicine_name: m.name.trim(),
           dosage_form: m.form || 'Gel',
@@ -928,7 +943,7 @@ export const DoctorConsultation: React.FC = () => {
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100">
-              <div className="md:col-span-2">
+              <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">General Skin Care Advice</label>
                 <input
                   type="text"
@@ -937,15 +952,43 @@ export const DoctorConsultation: React.FC = () => {
                   className="w-full px-3.5 py-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl text-xs font-semibold focus:bg-white focus:outline-none"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Follow-Up Review (Days)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={followupDays}
-                  onChange={(e) => setFollowupDays(Number(e.target.value))}
-                  className="w-full px-3.5 py-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl text-xs font-bold focus:bg-white focus:outline-none"
-                />
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">Follow-Up Review Schedule (Clinician Selected)</label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { id: 'none' as const, label: 'No Follow-up', days: 0 },
+                    { id: '3' as const, label: '3 Days', days: 3 },
+                    { id: '7' as const, label: '7 Days', days: 7 },
+                    { id: '15' as const, label: '15 Days', days: 15 },
+                    { id: '30' as const, label: '30 Days', days: 30 },
+                    { id: 'custom' as const, label: 'Custom Date', days: followupDays },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setFollowupMode(opt.id);
+                        if (opt.id !== 'custom') setFollowupDays(opt.days);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                        followupMode === opt.id
+                          ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                          : 'bg-[#F7F8FC] text-slate-700 border-[#E8ECF4] hover:border-teal-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  {followupMode === 'custom' && (
+                    <input
+                      type="date"
+                      min={getLocalTodayIso()}
+                      value={customFollowupDate}
+                      onChange={(e) => setCustomFollowupDate(e.target.value)}
+                      className="px-3 py-1.5 bg-white border border-teal-300 rounded-xl text-xs font-bold text-slate-800"
+                    />
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -1111,7 +1154,13 @@ export const DoctorConsultation: React.FC = () => {
               )}
               <p className="flex items-center gap-1.5 font-bold text-slate-800">
                 <Clock className="w-3.5 h-3.5 text-green-600" />
-                <span>Follow-up logged for {followupDays} days from today</span>
+                <span>
+                  {followupMode === 'none'
+                    ? 'No follow-up visit scheduled'
+                    : followupMode === 'custom' && customFollowupDate
+                    ? `Follow-up scheduled for ${customFollowupDate}`
+                    : `Follow-up logged for ${followupDays} days from today`}
+                </span>
               </p>
             </div>
 
@@ -1123,13 +1172,31 @@ export const DoctorConsultation: React.FC = () => {
 
             <div className="pt-2 flex flex-col gap-2">
               {generatedRxUuid && (
-                <button
-                  onClick={() => openAuthenticatedFile(`/prescriptions/${generatedRxUuid}/pdf`, `${generatedRxNumber}.pdf`).catch((e) => setActionError(e.message))}
-                  className="w-full py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm flex items-center justify-center gap-2 transition-colors"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Open / Print Prescription PDF</span>
-                </button>
+                <>
+                  <button
+                    onClick={() => openAuthenticatedFile(`/prescriptions/${generatedRxUuid}/pdf`, `${generatedRxNumber}.pdf`).catch((e) => setActionError(e.message))}
+                    className="w-full py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Open / Print Prescription PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        setWhatsappDispatchStatus('Sending Rx PDF on WhatsApp...');
+                        const res = await apiRequest<any>(`/whatsapp-ai/notifications/send-prescription/${generatedRxUuid}`, { method: 'POST' });
+                        setWhatsappDispatchStatus(res?.ok || res?.success ? 'Sent via WhatsApp' : 'Queued for WhatsApp delivery');
+                      } catch (e: any) {
+                        setWhatsappDispatchStatus(`WhatsApp send failed: ${e?.message || 'Check consent/window'}`);
+                      }
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-xs flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Send / Retry Rx PDF on WhatsApp</span>
+                  </button>
+                </>
               )}
               <button
                 onClick={handleCallNextPatient}

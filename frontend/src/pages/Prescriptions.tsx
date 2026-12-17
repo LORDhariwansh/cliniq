@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Search,
   ExternalLink,
+  Send,
 } from 'lucide-react';
 import { apiRequest, openAuthenticatedFile } from '../lib/api';
 
@@ -68,6 +69,8 @@ interface PrescriptionRecord {
   diagnosis_summary?: string;
   follow_up_days: number;
   pdf_path?: string;
+  whatsapp_delivery_status?: string | null;
+  whatsapp_last_error?: string | null;
   items: any[];
 }
 
@@ -137,6 +140,7 @@ export const PrescriptionsPage: React.FC = () => {
 
   // Status & Feedback
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [sendingWaId, setSendingWaId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createdPrescriptionId, setCreatedPrescriptionId] = useState<string | null>(null);
@@ -292,6 +296,20 @@ export const PrescriptionsPage: React.FC = () => {
     );
   };
 
+  const handleSendWhatsAppRx = async (rxId: string) => {
+    setSendingWaId(rxId);
+    setErrorMessage(null);
+    try {
+      await apiRequest(`/whatsapp-ai/notifications/send-prescription/${rxId}`, { method: 'POST' });
+      setSuccessMessage('Prescription PDF queued & delivered via WhatsApp!');
+      if (selectedPatientId) void fetchPastPrescriptions(selectedPatientId);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Unable to send prescription via WhatsApp');
+    } finally {
+      setSendingWaId(null);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Notifications */}
@@ -302,13 +320,25 @@ export const PrescriptionsPage: React.FC = () => {
             <span>{successMessage}</span>
           </div>
           {createdPrescriptionId && (
-            <button
-              onClick={() => handleOpenPdf(createdPrescriptionId)}
-              className="px-3.5 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-xs"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print Rx PDF</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleOpenPdf(createdPrescriptionId)}
+                className="px-3.5 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-xs"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print Rx PDF</span>
+              </button>
+              <button
+                type="button"
+                disabled={sendingWaId === createdPrescriptionId}
+                onClick={() => handleSendWhatsAppRx(createdPrescriptionId)}
+                className="px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-xs"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingWaId === createdPrescriptionId ? 'Sending...' : 'Send on WhatsApp'}</span>
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -669,23 +699,47 @@ export const PrescriptionsPage: React.FC = () => {
                 pastPrescriptions.map((rx) => (
                   <div
                     key={rx.id}
-                    className="p-3 rounded-xl bg-[#F7F8FC] border border-[#E8ECF4] text-xs flex items-center justify-between"
+                    className="p-3 rounded-xl bg-[#F7F8FC] border border-[#E8ECF4] text-xs flex items-center justify-between gap-2"
                   >
-                    <div>
-                      <span className="font-mono font-bold text-orange-700 bg-white px-2 py-0.5 rounded border border-orange-200">
-                        {rx.prescription_number}
-                      </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-bold text-orange-700 bg-white px-2 py-0.5 rounded border border-orange-200">
+                          {rx.prescription_number}
+                        </span>
+                        {rx.whatsapp_delivery_status && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              rx.whatsapp_delivery_status === 'FAILED'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            WA: {rx.whatsapp_delivery_status}
+                          </span>
+                        )}
+                      </div>
                       <p className="font-bold text-[#20243A] mt-1">{rx.prescription_date}</p>
-                      <p className="text-[10px] text-slate-500">{rx.diagnosis_summary}</p>
+                      <p className="text-[10px] text-slate-500 truncate">{rx.diagnosis_summary}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenPdf(rx.id)}
-                      className="p-2 bg-white hover:bg-orange-50 text-orange-600 border border-orange-200 rounded-xl transition-colors shadow-xs"
-                      title="Open & Print PDF"
-                    >
-                      <Printer className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <button
+                        type="button"
+                        disabled={sendingWaId === rx.id}
+                        onClick={() => handleSendWhatsAppRx(rx.id)}
+                        className="p-2 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl transition-colors shadow-xs disabled:opacity-50"
+                        title={rx.whatsapp_delivery_status === 'FAILED' ? 'Retry WhatsApp PDF' : 'Send PDF via WhatsApp'}
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenPdf(rx.id)}
+                        className="p-2 bg-white hover:bg-orange-50 text-orange-600 border border-orange-200 rounded-xl transition-colors shadow-xs"
+                        title="Open & Print PDF"
+                      >
+                        <Printer className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 ))
               ) : (

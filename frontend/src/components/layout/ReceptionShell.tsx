@@ -31,9 +31,10 @@ export const ReceptionShell: React.FC = () => {
     let active = true;
     const loadContext = async () => {
       try {
-        const [doctors, queue] = await Promise.all([
+        const [doctors, queue, alertsRes] = await Promise.all([
           apiRequest<any[]>('/clinic/doctors').catch(() => []),
           apiRequest<any[]>('/appointments/queue').catch(() => []),
+          apiRequest<any[]>('/automation/alerts').catch(() => []),
         ]);
         if (!active) return;
         const firstDoc = Array.isArray(doctors) ? doctors[0] : null;
@@ -56,6 +57,24 @@ export const ReceptionShell: React.FC = () => {
             onClick: () => navigate('/reception/waiting-room'),
           });
         }
+        (Array.isArray(alertsRes) ? alertsRes.slice(0, 4) : []).forEach((al: any) => {
+          const r = al.execution_result || {};
+          if (!r.alert_title) return;
+          alerts.push({
+            id: al.id,
+            title: String(r.alert_title),
+            detail: String(r.alert_message || ''),
+            tone: r.severity === 'danger' ? 'danger' : r.severity === 'warning' ? 'warning' : 'info',
+            onClick: () =>
+              navigate(
+                al.rule_key?.includes('inventory')
+                  ? '/reception/settings?tab=automation'
+                  : al.rule_key?.includes('checked_in')
+                  ? '/reception/waiting-room'
+                  : '/reception/settings?tab=automation',
+              ),
+          });
+        });
         setNotifications(alerts);
       } catch {
         // Non-blocking header hydration
@@ -95,7 +114,10 @@ export const ReceptionShell: React.FC = () => {
     },
     {
       title: 'Automation',
-      items: [{ name: 'WhatsApp', path: '/reception/whatsapp', icon: Bot, badge: 'Ops', badgeTone: 'blue' }],
+      items: [
+        { name: 'WhatsApp', path: '/reception/whatsapp', icon: Bot, badge: 'Ops', badgeTone: 'blue' },
+        { name: 'Automation Centre', path: '/reception/settings?tab=automation', icon: Settings },
+      ],
     },
     {
       title: 'Configuration',

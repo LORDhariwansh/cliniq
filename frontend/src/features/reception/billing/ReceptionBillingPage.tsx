@@ -8,6 +8,7 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  Send,
   Trash2,
 } from 'lucide-react';
 import { apiRequest, getLocalTodayIso, openAuthenticatedFile } from '../../../lib/api';
@@ -68,6 +69,7 @@ export const ReceptionBillingPage: React.FC = () => {
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<'UPI' | 'Cash' | 'Credit Card'>('UPI');
   const [isRecordingPay, setIsRecordingPay] = useState(false);
+  const [busyReceiptId, setBusyReceiptId] = useState<string | null>(null);
 
   const loadBilling = async () => {
     setLoading(true);
@@ -206,13 +208,26 @@ export const ReceptionBillingPage: React.FC = () => {
           notes: 'Balance collected at front desk',
         }),
       });
-      notify(`Recorded ₹${amt.toLocaleString('en-IN')} payment`, 'success');
+      notify(`Recorded ₹${amt.toLocaleString('en-IN')} payment & stored receipt PDF`, 'success');
       setPayModalInv(null);
       await loadBilling();
     } catch (err: any) {
       notify(err?.message || 'Failed to record payment', 'error');
     } finally {
       setIsRecordingPay(false);
+    }
+  };
+
+  const handleSendWhatsappReceipt = async (paymentId: string) => {
+    setBusyReceiptId(paymentId);
+    try {
+      await apiRequest(`/billing/payments/${paymentId}/whatsapp-receipt`, { method: 'POST' });
+      notify('Payment receipt PDF sent on WhatsApp', 'success');
+      await loadBilling();
+    } catch (err: any) {
+      notify(err?.message || 'Unable to deliver payment receipt on WhatsApp', 'error');
+    } finally {
+      setBusyReceiptId(null);
     }
   };
 
@@ -342,9 +357,52 @@ export const ReceptionBillingPage: React.FC = () => {
       align: 'right',
       render: (p) => <span className="font-bold text-emerald-700">₹{Number(p.amount ?? 0).toLocaleString('en-IN')}</span>,
     },
+    {
+      key: 'whatsapp',
+      header: 'WhatsApp Receipt',
+      render: (p) =>
+        p.whatsapp_delivery_status ? (
+          <StatusBadge status={p.whatsapp_delivery_status} domain="whatsapp" dot />
+        ) : (
+          <span className="text-xs text-slate-400">Not sent</span>
+        ),
+    },
+    {
+      key: 'actions',
+      header: 'Receipt Actions',
+      align: 'right',
+      render: (p) => (
+        <div className="inline-flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            leftIcon={<Printer className="w-3.5 h-3.5" />}
+            onClick={() => openAuthenticatedFile(`/billing/payments/${p.id}/pdf`, `receipt-${p.payment_number || p.id}.pdf`)}
+          >
+            Receipt PDF
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            loading={busyReceiptId === p.id}
+            leftIcon={<Send className="w-3.5 h-3.5 text-emerald-600" />}
+            onClick={() => handleSendWhatsappReceipt(p.id)}
+          >
+            {p.whatsapp_delivery_status === 'FAILED' ? 'Retry WA' : 'Send WA'}
+          </Button>
+        </div>
+      ),
+    },
   ];
 
+  const todayIso = getLocalTodayIso();
   const outstandingCount = invoices.filter((i) => Number(i.balance_amount ?? 0) > 0 && i.status !== 'PAID').length;
+  const overdueInvoices = invoices.filter(
+    (i) =>
+      Number(i.balance_amount ?? 0) > 0 &&
+      i.status !== 'PAID' &&
+      String(i.due_date || i.invoice_date || todayIso) < todayIso,
+  );
   const subtotal = items.reduce((s, i) => s + i.total, 0);
 
   return (
@@ -364,6 +422,19 @@ export const ReceptionBillingPage: React.FC = () => {
           </Button>
         }
       />
+
+      {overdueInvoices.length > 0 && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+          <div>
+            <span className="font-extrabold">Pending Overdue Payment Alert:</span>{' '}
+            {overdueInvoices.length} invoice(s) total ₹
+            {overdueInvoices.reduce((s, x) => s + Number(x.balance_amount || 0), 0).toLocaleString('en-IN')} past due date. Collecting full payment stops overdue WhatsApp reminders automatically.
+          </div>
+          <Button size="sm" variant="outline" onClick={() => { setTab('invoices'); setStatusFilter('PENDING'); }}>
+            Review Overdue Invoices
+          </Button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard

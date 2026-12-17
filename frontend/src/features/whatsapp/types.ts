@@ -95,6 +95,8 @@ export interface ConversationItem {
     [key: string]: unknown;
   } | null;
   handover_reason: string | null;
+  assigned_to?: string | null;
+  assigned_staff_name?: string | null;
   unread_count: number;
   last_message_preview: string | null;
   last_message_at: string;

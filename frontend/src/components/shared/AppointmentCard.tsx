@@ -12,6 +12,9 @@ export interface AppointmentCardData {
   visit_reason?: string | null;
   status: string;
   waiting_minutes?: number | null;
+  estimated_wait_minutes?: number | null;
+  queue_position?: number | null;
+  checkin_method?: string | null;
   is_walk_in?: boolean;
 }
 
@@ -54,6 +57,11 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
                 Walk-in
               </span>
             )}
+            {appointment.checkin_method === 'DIGITAL_SELF_CHECKIN' && (
+              <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[10px] font-bold border border-teal-200">
+                Digital Check-In
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
             {appointment.appointment_time && (
@@ -76,6 +84,11 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
             )}
             {typeof appointment.waiting_minutes === 'number' && appointment.waiting_minutes >= 0 && (
               <span className="text-amber-700 font-semibold">Waiting {appointment.waiting_minutes}m</span>
+            )}
+            {typeof appointment.estimated_wait_minutes === 'number' && appointment.estimated_wait_minutes > 0 && (
+              <span className="text-blue-700 font-semibold">
+                Est. ~{appointment.estimated_wait_minutes}m{appointment.queue_position ? ` (Pos #${appointment.queue_position})` : ''}
+              </span>
             )}
           </div>
           {appointment.visit_reason && (

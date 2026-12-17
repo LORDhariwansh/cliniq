@@ -66,10 +66,11 @@ export const WhatsAppOperationsPage: React.FC = () => {
   const [analytics, setAnalytics] = useState<WhatsAppAnalyticsData | null>(null);
   const [appointmentsData, setAppointmentsData] = useState<WhatsAppAppointmentsData | null>(null);
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
+  const [staffList, setStaffList] = useState<Array<{ id: string; full_name: string }>>([]);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [inboxFilter, setInboxFilter] = useState<
-    'ALL' | 'UNREAD' | 'ACTIVE' | 'HUMAN_REQUIRED' | 'RESOLVED'
+    'ALL' | 'UNREAD' | 'UNASSIGNED' | 'ACTIVE' | 'HUMAN_REQUIRED' | 'RESOLVED'
   >('ALL');
   const [inboxSearch, setInboxSearch] = useState('');
   const debouncedInboxSearch = useDebounce(inboxSearch, 200);
@@ -127,7 +128,7 @@ export const WhatsAppOperationsPage: React.FC = () => {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [ov, convs, cfg, fqs, tmpls, settings, waAppts, waAnalytics, jobs, docs] =
+      const [ov, convs, cfg, fqs, tmpls, settings, waAppts, waAnalytics, jobs, docs, staffRows] =
         await Promise.all([
           apiRequest<OverviewData>('/whatsapp-ai/overview').catch(() => null),
           apiRequest<ConversationItem[]>('/whatsapp-ai/conversations').catch(() => []),
@@ -139,6 +140,7 @@ export const WhatsAppOperationsPage: React.FC = () => {
           apiRequest<WhatsAppAnalyticsData>('/whatsapp-ai/analytics').catch(() => null),
           apiRequest<NotificationJobItem[]>('/notifications/jobs?limit=30').catch(() => []),
           apiRequest<DoctorSummaryItem[]>('/clinic/doctors').catch(() => []),
+          apiRequest<Array<{ id: string; full_name: string }>>('/clinic/staff').catch(() => []),
         ]);
 
       setOverview(ov);
@@ -149,6 +151,7 @@ export const WhatsAppOperationsPage: React.FC = () => {
       setTemplates(Array.isArray(tmpls) ? tmpls : []);
       setClinicSettings(settings);
       setDoctors(Array.isArray(docs) ? docs : []);
+      setStaffList(Array.isArray(staffRows) ? staffRows : []);
       setAppointmentsData(waAppts);
       setAnalytics(waAnalytics);
       setNotificationJobs(Array.isArray(jobs) ? jobs : []);
@@ -239,6 +242,15 @@ export const WhatsAppOperationsPage: React.FC = () => {
     await apiRequest(`/whatsapp-ai/conversations/${convId}/resolve`, { method: 'POST' });
     await loadAll();
     notify('Conversation marked resolved.', 'success');
+  };
+
+  const handleAssignStaff = async (convId: string, staffUserId: string | null) => {
+    await apiRequest(`/whatsapp-ai/conversations/${convId}/assign`, {
+      method: 'POST',
+      body: JSON.stringify({ user_id: staffUserId }),
+    });
+    await loadAll();
+    notify(staffUserId ? 'Conversation assigned to staff member.' : 'Conversation unassigned.', 'success');
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -606,6 +618,8 @@ export const WhatsAppOperationsPage: React.FC = () => {
           onTakeover={handleTakeover}
           onResumeAI={handleResumeAI}
           onResolve={handleResolve}
+          staffList={staffList}
+          onAssignStaff={handleAssignStaff}
           simMessage={simMessage}
           onSimMessageChange={setSimMessage}
           onSimulatePatient={handleSimulatePatient}

@@ -4,8 +4,10 @@ import {
   Bell,
   CheckCircle2,
   Clock,
+  Link2,
   Receipt,
   RefreshCw,
+  SkipForward,
   Stethoscope,
   UserPlus,
 } from 'lucide-react';
@@ -37,6 +39,9 @@ interface QueueRow {
   status: string;
   start_time: string;
   waiting_minutes: number;
+  estimated_wait_minutes?: number | null;
+  queue_position?: number | null;
+  checkin_method?: string | null;
   chief_complaint?: string;
 }
 
@@ -73,7 +78,7 @@ export const WaitingRoomPage: React.FC = () => {
   const [queue, setQueue] = useState<QueueRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [statusTab, setStatusTab] = useState<'ALL' | 'SCHEDULED' | 'WAITING' | 'IN_CONSULTATION' | 'COMPLETED'>('ALL');
+  const [statusTab, setStatusTab] = useState<'ALL' | 'SCHEDULED' | 'WAITING' | 'IN_CONSULTATION' | 'COMPLETED' | 'SKIPPED'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<QueueRow | null>(null);
@@ -107,7 +112,10 @@ export const WaitingRoomPage: React.FC = () => {
           appointment_type: q.appointment_type || 'Consultation',
           status,
           start_time: formatTime12(q.start_time),
-          waiting_minutes: WAITING_SET.has(status) ? computeWaitMinutes(q.start_time) : 0,
+          waiting_minutes: WAITING_SET.has(status) ? computeWaitMinutes(q.checked_in_at || q.start_time) : 0,
+          estimated_wait_minutes: q.estimated_wait_minutes ?? null,
+          queue_position: q.queue_position ?? null,
+          checkin_method: q.checkin_method ?? null,
           chief_complaint: q.chief_complaint || '',
         };
       });
@@ -121,7 +129,29 @@ export const WaitingRoomPage: React.FC = () => {
 
   useEffect(() => {
     void loadQueue();
+    const onSync = () => void loadQueue();
+    window.addEventListener('cliniq:realtime-sync', onSync);
+    return () => window.removeEventListener('cliniq:realtime-sync', onSync);
   }, []);
+
+  const handleCopyCheckinLink = async (row: QueueRow) => {
+    setBusyId(row.id);
+    try {
+      const res = await apiRequest<{ checkin_url: string }>(`/appointments/${row.id}/checkin-token`, {
+        method: 'POST',
+      });
+      if (res?.checkin_url) {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(res.checkin_url).catch(() => null);
+        }
+        notify(`Digital Check-In link copied for ${row.patient_name}`, 'success');
+      }
+    } catch (err: any) {
+      notify(err?.message || 'Unable to create digital check-in link', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   useEffect(() => {
     if (searchParams.get('walkin') === '1') {
@@ -210,6 +240,7 @@ export const WaitingRoomPage: React.FC = () => {
       waiting: queue.filter((q) => WAITING_SET.has(q.status)).length,
       consulting: queue.filter((q) => q.status === 'IN_CONSULTATION').length,
       completed: queue.filter((q) => q.status === 'COMPLETED').length,
+      skipped: queue.filter((q) => ['SKIPPED', 'NO_SHOW', 'CANCELLED'].includes(q.status)).length,
     };
   }, [queue]);
 
@@ -223,6 +254,8 @@ export const WaitingRoomPage: React.FC = () => {
           ? BOOKED_SET.has(item.status)
           : statusTab === 'WAITING'
           ? WAITING_SET.has(item.status)
+          : statusTab === 'SKIPPED'
+          ? ['SKIPPED', 'NO_SHOW', 'CANCELLED'].includes(item.status)
           : item.status === statusTab;
       if (!matchesTab) return false;
       if (!q) return true;
@@ -286,6 +319,7 @@ export const WaitingRoomPage: React.FC = () => {
             { id: 'SCHEDULED', label: 'Scheduled', count: counts.scheduled },
             { id: 'IN_CONSULTATION', label: 'In Consultation', count: counts.consulting },
             { id: 'COMPLETED', label: 'Completed', count: counts.completed },
+            { id: 'SKIPPED', label: 'Skipped / Cancelled', count: counts.skipped },
           ]}
         />
       </FilterPanel>
@@ -307,7 +341,7 @@ export const WaitingRoomPage: React.FC = () => {
             const isBooked = BOOKED_SET.has(item.status);
             const isWaiting = WAITING_SET.has(item.status);
             const isConsulting = item.status === 'IN_CONSULTATION';
-            const isClosed = ['COMPLETED', 'CANCELLED', 'NO_SHOW'].includes(item.status);
+            const isClosed = ['COMPLETED', 'CANCELLED', 'NO_SHOW', 'SKIPPED'].includes(item.status);
 
             return (
               <AppointmentCard
@@ -322,17 +356,31 @@ export const WaitingRoomPage: React.FC = () => {
                   visit_reason: item.chief_complaint || item.appointment_type,
                   status: item.status,
                   waiting_minutes: isWaiting ? item.waiting_minutes : undefined,
+                  estimated_wait_minutes: isWaiting ? item.estimated_wait_minutes : undefined,
+                  queue_position: isWaiting ? item.queue_position : undefined,
+                  checkin_method: item.checkin_method,
                 }}
                 actions={
                   <>
                     {isBooked && (
-                      <Button
-                        size="sm"
-                        loading={busyId === item.id}
-                        onClick={() => handleStatusUpdate(item, 'WAITING', `${item.patient_name} checked in to Waiting Room`)}
-                      >
-                        Check In
-                      </Button>
+                      <>
+                        <Button
+                          size="sm"
+                          loading={busyId === item.id}
+                          onClick={() => handleStatusUpdate(item, 'WAITING', `${item.patient_name} checked in to Waiting Room`)}
+                        >
+                          Check In
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          loading={busyId === item.id}
+                          leftIcon={<Link2 className="w-3.5 h-3.5 text-teal-600" />}
+                          onClick={() => handleCopyCheckinLink(item)}
+                        >
+                          Check-In Link
+                        </Button>
+                      </>
                     )}
                     {isWaiting && (
                       <Button
@@ -358,6 +406,17 @@ export const WaitingRoomPage: React.FC = () => {
                         onClick={() => handleStatusUpdate(item, 'COMPLETED', `${item.patient_name} consultation completed`)}
                       >
                         Mark Complete
+                      </Button>
+                    )}
+                    {isWaiting && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        loading={busyId === item.id}
+                        leftIcon={<SkipForward className="w-3.5 h-3.5" />}
+                        onClick={() => handleStatusUpdate(item, 'SKIPPED', `${item.patient_name} moved to Skipped`)}
+                      >
+                        Skip
                       </Button>
                     )}
                     <Button

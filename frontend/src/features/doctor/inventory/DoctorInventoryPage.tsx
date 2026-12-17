@@ -15,14 +15,28 @@ import { useToast } from '../../../components/ui/ToastNotification';
 
 export const DoctorInventoryPage: React.FC = () => {
   const { notify } = useToast();
-  const [tab, setTab] = useState<'MEDICINES' | 'BATCHES' | 'ALERTS' | 'USAGE'>('MEDICINES');
+  const [tab, setTab] = useState<'MEDICINES' | 'BATCHES' | 'ALERTS' | 'USAGE' | 'LEDGER' | 'PURCHASE_ORDERS'>('MEDICINES');
   const [search, setSearch] = useState('');
   const [medicines, setMedicines] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
   const [usageRows, setUsageRows] = useState<any[]>([]);
-  const [alerts, setAlerts] = useState<{ low_stock: any[]; near_expiry: any[]; total_alerts: number }>({
+  const [txRows, setTxRows] = useState<any[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
+  const [alerts, setAlerts] = useState<{
+    low_stock: any[];
+    near_expiry: any[];
+    expired?: any[];
+    expiring_7d?: any[];
+    expiring_30d?: any[];
+    suggested_purchase_items?: any[];
+    total_alerts: number;
+  }>({
     low_stock: [],
     near_expiry: [],
+    expired: [],
+    expiring_7d: [],
+    expiring_30d: [],
+    suggested_purchase_items: [],
     total_alerts: 0,
   });
   const [loading, setLoading] = useState(true);
@@ -30,6 +44,10 @@ export const DoctorInventoryPage: React.FC = () => {
 
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
   const [isSavingBatch, setIsSavingBatch] = useState(false);
+  const [adjustTarget, setAdjustTarget] = useState<any | null>(null);
+  const [adjustDelta, setAdjustDelta] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [isCreatingPo, setIsCreatingPo] = useState(false);
   const [batchForm, setBatchForm] = useState({
     medicine_id: '',
     batch_number: '',
@@ -43,16 +61,20 @@ export const DoctorInventoryPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [mData, bData, aData, uData] = await Promise.all([
+      const [mData, bData, aData, uData, txData, poData] = await Promise.all([
         apiRequest<any[]>('/inventory/medicines'),
         apiRequest<any[]>('/inventory/batches'),
         apiRequest<any>('/inventory/alerts'),
         apiRequest<any[]>('/inventory/usage').catch(() => []),
+        apiRequest<any[]>('/inventory/transactions').catch(() => []),
+        apiRequest<any[]>('/inventory/purchase-orders').catch(() => []),
       ]);
       setMedicines(Array.isArray(mData) ? mData : []);
       setBatches(Array.isArray(bData) ? bData : []);
       setAlerts(aData || { low_stock: [], near_expiry: [], total_alerts: 0 });
       setUsageRows(Array.isArray(uData) ? uData : []);
+      setTxRows(Array.isArray(txData) ? txData : []);
+      setPurchaseOrders(Array.isArray(poData) ? poData : []);
       if (Array.isArray(mData) && mData[0] && !batchForm.medicine_id) {
         setBatchForm((p) => ({ ...p, medicine_id: mData[0].id }));
       }
@@ -60,6 +82,75 @@ export const DoctorInventoryPage: React.FC = () => {
       setError(err?.message || 'Unable to load inventory data');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCreateDraftPo = async () => {
+    const low = alerts.suggested_purchase_items || alerts.low_stock || [];
+    if (low.length === 0) {
+      notify('No low-stock products currently need reordering.', 'info');
+      return;
+    }
+    setIsCreatingPo(true);
+    try {
+      await apiRequest('/inventory/purchase-orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          status: 'SUGGESTED_DRAFT',
+          notes: 'Generated from Low-Stock Reorder Suggestions (requires explicit approval before ordering)',
+          items: low.map((m: any) => ({
+            medicine_id: m.id,
+            medicine_name: m.name,
+            current_stock: m.current_stock ?? 0,
+            reorder_level: m.reorder_level ?? 10,
+            quantity: m.suggested_reorder_qty ?? 20,
+            unit_cost: 0,
+          })),
+        }),
+      });
+      notify('Purchase order draft created for staff review (not auto-ordered).', 'success');
+      setTab('PURCHASE_ORDERS');
+      await loadInventory();
+    } catch (err: any) {
+      notify(err?.message || 'Unable to create purchase order draft', 'error');
+    } finally {
+      setIsCreatingPo(false);
+    }
+  };
+
+  const handleApprovePo = async (poId: string) => {
+    try {
+      await apiRequest(`/inventory/purchase-orders/${poId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: 'APPROVED' }),
+      });
+      notify('Purchase order approved for supplier dispatch.', 'success');
+      await loadInventory();
+    } catch (err: any) {
+      notify(err?.message || 'Unable to approve purchase order', 'error');
+    }
+  };
+
+  const handleSubmitAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustTarget || !adjustDelta) return;
+    try {
+      await apiRequest('/inventory/adjust', {
+        method: 'POST',
+        body: JSON.stringify({
+          batch_id: adjustTarget.id,
+          quantity_delta: Number(adjustDelta),
+          transaction_type: Number(adjustDelta) < 0 ? 'EXPIRY_WRITEOFF' : 'MANUAL_ADJUSTMENT',
+          reason: adjustReason || 'Manual clinic stock adjustment',
+        }),
+      });
+      notify('Stock level adjusted & recorded in inventory ledger.', 'success');
+      setAdjustTarget(null);
+      setAdjustDelta('');
+      setAdjustReason('');
+      await loadInventory();
+    } catch (err: any) {
+      notify(err?.message || 'Failed to adjust stock batch', 'error');
     }
   };
 
@@ -156,7 +247,15 @@ export const DoctorInventoryPage: React.FC = () => {
     {
       key: 'expiry',
       header: 'Expiry Date',
-      render: (b) => <span className="font-mono text-xs text-slate-700">{b.expiry_date}</span>,
+      render: (b) => {
+        const isExp = b.expiry_date && b.expiry_date < new Date().toLocaleDateString('en-CA');
+        return (
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs text-slate-700">{b.expiry_date}</span>
+            {isExp && <StatusBadge status="EXPIRED" domain="general" />}
+          </div>
+        );
+      },
     },
     {
       key: 'mrp',
@@ -170,6 +269,51 @@ export const DoctorInventoryPage: React.FC = () => {
       align: 'right',
       render: (b) => <span className="font-bold text-slate-900">{b.current_stock}</span>,
     },
+    {
+      key: 'adjust',
+      header: 'Adjust',
+      align: 'right',
+      render: (b) => (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setAdjustTarget(b);
+            setAdjustDelta('');
+            setAdjustReason('');
+          }}
+        >
+          Adjust
+        </Button>
+      ),
+    },
+  ];
+
+  const ledgerColumns: DataColumn<any>[] = [
+    { key: 'date', header: 'Timestamp', render: (t) => <span className="font-mono text-xs">{String(t.created_at || '').slice(0, 16).replace('T', ' ')}</span> },
+    {
+      key: 'med',
+      header: 'Medicine & Batch',
+      render: (t) => (
+        <div>
+          <p className="font-bold text-slate-900">{t.medicine_name}</p>
+          <p className="text-[11px] font-mono text-slate-500">Batch {t.batch_number}</p>
+        </div>
+      ),
+    },
+    { key: 'type', header: 'Type', render: (t) => <StatusBadge status={t.transaction_type} domain="general" /> },
+    {
+      key: 'delta',
+      header: 'Delta',
+      align: 'right',
+      render: (t) => (
+        <span className={`font-mono font-bold ${Number(t.quantity_delta) < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+          {Number(t.quantity_delta) > 0 ? `+${t.quantity_delta}` : t.quantity_delta}
+        </span>
+      ),
+    },
+    { key: 'after', header: 'After', align: 'right', render: (t) => <span className="font-mono font-bold">{t.stock_after}</span> },
+    { key: 'reason', header: 'Reason', render: (t) => <span className="text-xs text-slate-600">{t.reason}</span> },
   ];
 
   const usageColumns: DataColumn<any>[] = [
@@ -212,11 +356,18 @@ export const DoctorInventoryPage: React.FC = () => {
       <PageHeader
         breadcrumbs={[{ label: 'Doctor', to: '/doctor/dashboard' }, { label: 'Inventory' }]}
         title="Medicine & Product Inventory"
-        description="Monitor clinic stock levels, batch expiries, low-stock reorder alerts, and dispensing usage history."
+        description="Monitor clinic stock levels, batch expiries (30d/7d/expired blocks), ledger movements, and suggested purchase orders."
         secondaryActions={
-          <Button variant="outline" size="sm" leftIcon={<RefreshCw className="w-3.5 h-3.5" />} onClick={loadInventory}>
-            Refresh
-          </Button>
+          <>
+            <Button variant="outline" size="sm" leftIcon={<RefreshCw className="w-3.5 h-3.5" />} onClick={loadInventory}>
+              Refresh
+            </Button>
+            {(alerts.low_stock || []).length > 0 && (
+              <Button variant="outline" size="sm" loading={isCreatingPo} onClick={handleCreateDraftPo}>
+                Generate Reorder Draft PO
+              </Button>
+            )}
+          </>
         }
         primaryAction={
           <Button leftIcon={<Plus className="w-4 h-4" />} onClick={() => setIsBatchModalOpen(true)}>
@@ -229,7 +380,7 @@ export const DoctorInventoryPage: React.FC = () => {
         <StatCard label="Catalogue Products" value={medicines.length} tone="blue" icon={<Package className="w-5 h-5" />} />
         <StatCard label="Active Batches" value={batches.length} tone="teal" icon={<Boxes className="w-5 h-5" />} />
         <StatCard label="Low-Stock Alerts" value={alerts.low_stock.length} tone="amber" icon={<AlertTriangle className="w-5 h-5" />} active={tab === 'ALERTS'} onClick={() => setTab('ALERTS')} />
-        <StatCard label="Near Expiry" value={alerts.near_expiry.length} tone="red" icon={<Clock className="w-5 h-5" />} active={tab === 'ALERTS'} onClick={() => setTab('ALERTS')} />
+        <StatCard label="Expiry Alerts (≤30d / Expired)" value={(alerts.near_expiry || []).length} tone="red" icon={<Clock className="w-5 h-5" />} active={tab === 'ALERTS'} onClick={() => setTab('ALERTS')} />
       </div>
 
       <FilterPanel
@@ -243,8 +394,10 @@ export const DoctorInventoryPage: React.FC = () => {
           items={[
             { id: 'MEDICINES', label: 'Products & Stock', count: medicines.length },
             { id: 'BATCHES', label: 'Batches & Expiry', count: batches.length },
-            { id: 'ALERTS', label: 'Low-Stock Alerts', count: alerts.total_alerts },
-            { id: 'USAGE', label: 'Usage Tracking', count: usageRows.length },
+            { id: 'ALERTS', label: 'Stock & Expiry Alerts', count: alerts.total_alerts },
+            { id: 'PURCHASE_ORDERS', label: 'Purchase Orders', count: purchaseOrders.length },
+            { id: 'LEDGER', label: 'Stock Ledger', count: txRows.length },
+            { id: 'USAGE', label: 'Dispense Sales', count: usageRows.length },
           ]}
         />
       </FilterPanel>
@@ -255,34 +408,88 @@ export const DoctorInventoryPage: React.FC = () => {
       {tab === 'BATCHES' && (
         <DataTable columns={batchColumns} rows={batches} rowKey={(r) => r.id} loading={loading} error={error} onRetry={loadInventory} emptyTitle="No active stock batches" />
       )}
+      {tab === 'LEDGER' && (
+        <DataTable columns={ledgerColumns} rows={txRows} rowKey={(r) => r.id} loading={loading} error={error} onRetry={loadInventory} emptyTitle="No inventory movements recorded yet" />
+      )}
       {tab === 'USAGE' && (
         <DataTable columns={usageColumns} rows={usageRows} rowKey={(r) => r.id} loading={loading} error={error} onRetry={loadInventory} emptyTitle="No pharmacy dispensing usage logged yet" />
+      )}
+      {tab === 'PURCHASE_ORDERS' && (
+        <div className="space-y-4">
+          <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
+            <span>Suggested Purchase Orders require explicit staff approval before supplier ordering (never auto-ordered).</span>
+            <Button size="sm" loading={isCreatingPo} onClick={handleCreateDraftPo}>
+              Create Suggested PO from Low Stock
+            </Button>
+          </div>
+          {purchaseOrders.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-xs text-slate-500">
+              No purchase orders drafted yet. Click above to generate suggestions from low-stock items.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {purchaseOrders.map((po) => (
+                <div key={po.id} className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-900">{po.po_number}</span>
+                      <StatusBadge status={po.status} domain="general" dot />
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {(po.items || []).length} product line(s) • {po.notes || 'Low-stock replenishment'}
+                    </p>
+                  </div>
+                  {po.status === 'SUGGESTED_DRAFT' && (
+                    <Button size="sm" variant="success" onClick={() => handleApprovePo(po.id)}>
+                      Approve PO
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
       {tab === 'ALERTS' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-900">Low-Stock Products ({alerts.low_stock.length})</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900">Low-Stock Products ({alerts.low_stock.length})</h2>
+              {alerts.low_stock.length > 0 && (
+                <Button size="sm" variant="outline" loading={isCreatingPo} onClick={handleCreateDraftPo}>
+                  Create Reorder PO
+                </Button>
+              )}
+            </div>
             {alerts.low_stock.length === 0 ? (
               <p className="text-xs text-slate-500">All products are safely above reorder levels.</p>
             ) : (
               alerts.low_stock.map((item, idx) => (
                 <div key={idx} className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-xs">
-                  <span className="font-bold text-amber-950">{item.name}</span>
+                  <div>
+                    <span className="font-bold text-amber-950">{item.name}</span>
+                    {item.suggested_reorder_qty && (
+                      <span className="block text-[11px] text-amber-800">Suggested order: {item.suggested_reorder_qty} units</span>
+                    )}
+                  </div>
                   <span className="font-mono font-bold text-amber-800">{item.current_stock ?? 0} left</span>
                 </div>
               ))
             )}
           </div>
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-900">Expiring Within 90 Days ({alerts.near_expiry.length})</h2>
+            <h2 className="text-sm font-bold text-slate-900">Expired, 7-Day &amp; 30-Day Expiry ({alerts.near_expiry.length})</h2>
             {alerts.near_expiry.length === 0 ? (
-              <p className="text-xs text-slate-500">No stock batches expiring within 90 days.</p>
+              <p className="text-xs text-slate-500">No stock batches expired or expiring within 30 days.</p>
             ) : (
               alerts.near_expiry.map((item, idx) => (
                 <div key={idx} className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between text-xs">
                   <div>
-                    <p className="font-bold text-red-950">{item.medicine_name}</p>
-                    <p className="font-mono text-red-700">Batch {item.batch_number}</p>
+                    <div className="flex items-center gap-2">
+                      <p className="font-bold text-red-950">{item.medicine_name}</p>
+                      {item.severity && <StatusBadge status={item.severity === 'EXPIRED' ? 'EXPIRED' : 'HIGH'} labelOverride={item.severity} />}
+                    </div>
+                    <p className="font-mono text-red-700">Batch {item.batch_number} • {item.current_stock} units (expired consumption blocked)</p>
                   </div>
                   <span className="font-mono font-bold text-red-800">Exp: {item.expiry_date}</span>
                 </div>
@@ -291,6 +498,42 @@ export const DoctorInventoryPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <Modal
+        isOpen={Boolean(adjustTarget)}
+        onClose={() => setAdjustTarget(null)}
+        title={`Adjust Stock — ${adjustTarget?.medicine_name || ''}`}
+        subtitle={`Batch ${adjustTarget?.batch_number || ''} • Current: ${adjustTarget?.current_stock ?? 0} units`}
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setAdjustTarget(null)}>Cancel</Button>
+            <Button type="submit" form="adjust-stock-form">Apply Adjustment</Button>
+          </>
+        }
+      >
+        <form id="adjust-stock-form" onSubmit={handleSubmitAdjustment} className="space-y-4">
+          <FormField label="Quantity Change (+ add / - deduct or write off)" required>
+            <input
+              type="number"
+              required
+              value={adjustDelta}
+              onChange={(e) => setAdjustDelta(e.target.value)}
+              placeholder="-5 or +10"
+              className={INPUT_CONTROL_CLASS}
+            />
+          </FormField>
+          <FormField label="Reason" required>
+            <input
+              type="text"
+              required
+              value={adjustReason}
+              onChange={(e) => setAdjustReason(e.target.value)}
+              placeholder="e.g. Expired write-off or physical stock count correction"
+              className={INPUT_CONTROL_CLASS}
+            />
+          </FormField>
+        </form>
+      </Modal>
 
       <Modal
         isOpen={isBatchModalOpen}

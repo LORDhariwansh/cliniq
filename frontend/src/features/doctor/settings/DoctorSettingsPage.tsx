@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Clock, FileCheck, Pill, Save, Stethoscope, User } from 'lucide-react';
+import { Bot, Calendar, Clock, FileCheck, Pill, Save, Stethoscope, User } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { apiRequest } from '../../../lib/api';
 import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
@@ -9,13 +9,15 @@ import { ErrorState } from '../../../components/ui/ErrorState';
 import { LoadingSkeleton } from '../../../components/ui/LoadingSkeleton';
 import { Tabs } from '../../../components/ui/Tabs';
 import { useToast } from '../../../components/ui/ToastNotification';
+import { AutomationCentrePanel } from '../../automation/AutomationCentrePanel';
 
 export const DoctorSettingsPage: React.FC = () => {
   const { user, hasRole } = useAuth();
   const { notify } = useToast();
   const isDoctorOrAdmin = hasRole('DOCTOR') || hasRole('ADMIN');
+  const isAdmin = hasRole('ADMIN');
 
-  const [tab, setTab] = useState<'profile' | 'consultation' | 'signature' | 'rx' | 'availability'>('profile');
+  const [tab, setTab] = useState<'profile' | 'consultation' | 'signature' | 'rx' | 'availability' | 'automation'>('profile');
   const [doctor, setDoctor] = useState<any>(null);
   const [settings, setSettings] = useState<any>(null);
   const [schedules, setSchedules] = useState<any[]>([]);
@@ -156,11 +158,14 @@ export const DoctorSettingsPage: React.FC = () => {
               { id: 'signature', label: 'Signature', icon: <FileCheck className="w-3.5 h-3.5" /> },
               { id: 'rx', label: 'Prescription Defaults', icon: <Pill className="w-3.5 h-3.5" /> },
               { id: 'availability', label: 'Availability', icon: <Calendar className="w-3.5 h-3.5" /> },
+              { id: 'automation', label: 'Automation Centre', icon: <Bot className="w-3.5 h-3.5" /> },
             ]}
           />
         </div>
 
         <div className="p-6">
+          {tab === 'automation' && <AutomationCentrePanel isAdmin={isAdmin} />}
+
           {tab === 'profile' && doctor && (
             <form onSubmit={saveDoctorProfile} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

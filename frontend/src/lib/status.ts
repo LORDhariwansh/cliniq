@@ -5,6 +5,7 @@ export type AppointmentDisplayStatus =
   | 'WAITING'
   | 'IN_CONSULTATION'
   | 'COMPLETED'
+  | 'SKIPPED'
   | 'CANCELLED'
   | 'NO_SHOW';
 
@@ -68,6 +69,7 @@ const APPOINTMENT_MAP: Record<string, StatusMeta> = {
   WITH_DOCTOR: { code: 'IN_CONSULTATION', label: 'In Consultation', tone: 'blue' },
   COMPLETED: { code: 'COMPLETED', label: 'Completed', tone: 'green' },
   DONE: { code: 'COMPLETED', label: 'Completed', tone: 'green' },
+  SKIPPED: { code: 'SKIPPED', label: 'Skipped', tone: 'amber' },
   CANCELLED: { code: 'CANCELLED', label: 'Cancelled', tone: 'slate' },
   NO_SHOW: { code: 'NO_SHOW', label: 'No Show', tone: 'red' },
 };
@@ -115,6 +117,10 @@ const GENERAL_MAP: Record<string, StatusMeta> = {
   IN_PROGRESS: { code: 'IN_PROGRESS', label: 'In Progress', tone: 'blue' },
   WAITING_ON_CLINIC: { code: 'WAITING_ON_CLINIC', label: 'Waiting on Clinic', tone: 'amber' },
   CRITICAL: { code: 'CRITICAL', label: 'Critical', tone: 'red' },
+  EXPIRED: { code: 'EXPIRED', label: 'Expired', tone: 'red' },
+  DEAD_LETTER: { code: 'DEAD_LETTER', label: 'Dead Letter', tone: 'red' },
+  SUGGESTED_DRAFT: { code: 'SUGGESTED_DRAFT', label: 'Suggested Draft', tone: 'amber' },
+  APPROVED: { code: 'APPROVED', label: 'Approved', tone: 'green' },
   HIGH: { code: 'HIGH', label: 'High', tone: 'orange' },
   MEDIUM: { code: 'MEDIUM', label: 'Medium', tone: 'blue' },
   LOW: { code: 'LOW', label: 'Low', tone: 'slate' },

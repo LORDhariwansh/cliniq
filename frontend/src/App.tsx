@@ -26,6 +26,12 @@ const ResetPasswordPage = lazy(() =>
 const OnboardingWizard = lazy(() =>
   import('./pages/OnboardingWizard').then((m) => ({ default: m.OnboardingWizard })),
 );
+const PublicCheckinPage = lazy(() =>
+  import('./pages/PublicCheckinPage').then((m) => ({ default: m.PublicCheckinPage })),
+);
+const PublicFeedbackPage = lazy(() =>
+  import('./pages/PublicFeedbackPage').then((m) => ({ default: m.PublicFeedbackPage })),
+);
 
 // Role Shells (Lazy split by portal)
 const ReceptionShell = lazy(() =>
@@ -234,6 +240,8 @@ export const App: React.FC = () => {
                     <Route path="/admin/login" element={<AdminLogin />} />
                     <Route path="/reset-password" element={<ResetPasswordPage />} />
                     <Route path="/onboarding" element={<OnboardingWizard />} />
+                    <Route path="/checkin/:token" element={<PublicCheckinPage />} />
+                    <Route path="/feedback/:token" element={<PublicFeedbackPage />} />
                     <Route path="/login" element={<Navigate to="/reception/login" replace />} />
 
                     {/* 2. RECEPTIONIST DASHBOARD ROUTE TREE (/reception/*) */}

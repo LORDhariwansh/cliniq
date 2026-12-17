@@ -489,6 +489,33 @@ serve(async (req: Request) => {
             })
             .eq("clinic_id", clinicId)
             .eq("provider_message_id", wamid);
+
+          await svc
+            .from("automation_jobs")
+            .update({
+              status: statusVal,
+              ...(errMsg ? { last_error: String(errMsg).slice(0, 400) } : {}),
+            })
+            .eq("clinic_id", clinicId)
+            .eq("provider_message_id", wamid);
+
+          await svc
+            .from("prescriptions")
+            .update({
+              whatsapp_delivery_status: statusVal,
+              ...(errMsg ? { whatsapp_last_error: String(errMsg).slice(0, 400) } : {}),
+            })
+            .eq("clinic_id", clinicId)
+            .eq("whatsapp_message_id", wamid);
+
+          await svc
+            .from("payments")
+            .update({
+              whatsapp_delivery_status: statusVal,
+              ...(errMsg ? { whatsapp_last_error: String(errMsg).slice(0, 400) } : {}),
+            })
+            .eq("clinic_id", clinicId)
+            .eq("whatsapp_message_id", wamid);
         }
         statusesUpdated++;
       }
@@ -640,6 +667,30 @@ serve(async (req: Request) => {
         }
 
         const stateBefore = String(conv.conversation_state?.state ?? "NEW");
+
+        // Capture quick 1-5 WhatsApp post-visit feedback reply cleanly when a pending invite exists
+        const ratingMatch = inboundText.trim().match(/^([1-5])(?:\s*(?:stars?|\/5|\*))?$/i);
+        if (ratingMatch && contact.patient_id && (stateBefore === "IDLE" || stateBefore === "NEW")) {
+          const { data: pendingFb } = await svc
+            .from("patient_feedback")
+            .select("feedback_token")
+            .eq("clinic_id", clinicId)
+            .eq("patient_id", contact.patient_id)
+            .eq("status", "PENDING")
+            .eq("is_deleted", false)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (pendingFb?.feedback_token) {
+            await svc.rpc("submit_patient_feedback", {
+              p_token: pendingFb.feedback_token,
+              p_rating: Number(ratingMatch[1]),
+              p_comment: null,
+              p_source: "WHATSAPP",
+            });
+          }
+        }
 
         // Enqueue durable AI job & wake reminder-worker asynchronously via Postgres pg_net
         const { data: enqueuedJob, error: queueErr } = await svc.rpc("enqueue_whatsapp_ai_job", {
