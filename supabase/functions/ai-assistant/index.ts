@@ -101,17 +101,50 @@ serve(async (req: Request) => {
       .maybeSingle();
 
     if (!contact) {
-      const { data: createdC } = await svc
+      const digits10 = simPhone.replace(/\D/g, "").slice(-10);
+      const { data: matchingPatient } = digits10.length >= 10
+        ? await svc
+            .from("patients")
+            .select("id")
+            .eq("clinic_id", auth.clinicId)
+            .eq("is_deleted", false)
+            .ilike("phone", `%${digits10}`)
+            .limit(1)
+            .maybeSingle()
+        : { data: null };
+
+      const { data: createdC, error: createCErr } = await svc
         .from("whatsapp_contacts")
         .insert({
           clinic_id: auth.clinicId,
           phone_number: simPhone,
           whatsapp_name: simName,
+          patient_id: matchingPatient?.id ?? null,
           consent_status: "OPTED_IN",
+          preferred_language: "en",
+          last_inbound_at: new Date().toISOString(),
         })
         .select("*")
         .single();
-      contact = createdC;
+      if (createCErr && createCErr.code === "23505") {
+        const { data: existingC } = await svc
+          .from("whatsapp_contacts")
+          .update({
+            is_deleted: false,
+            whatsapp_name: simName,
+            last_inbound_at: new Date().toISOString(),
+          })
+          .eq("clinic_id", auth.clinicId)
+          .eq("phone_number", simPhone)
+          .select("*")
+          .maybeSingle();
+        contact = existingC;
+      } else {
+        if (createCErr) {
+          console.error("[ai-assistant] contact insert error:", createCErr.message);
+        }
+        contact = createdC;
+      }
     }
 
     if (!contact) {

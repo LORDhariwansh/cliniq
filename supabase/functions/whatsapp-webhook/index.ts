@@ -112,6 +112,112 @@ async function resolveClinicByWebhookMetadata(
   return fallbackList?.[0] ?? null;
 }
 
+async function resolveOrCreateWhatsAppContact(params: {
+  svc: SupabaseClient;
+  clinicId: string;
+  phoneE164: string;
+  waName: string | null;
+  consentStatusOnCreate: "OPTED_IN" | "OPTED_OUT";
+  consentUpdateOnExisting?: "OPTED_IN" | "OPTED_OUT" | null;
+  touchInboundAt?: boolean;
+}): Promise<any | null> {
+  const { svc, clinicId, phoneE164, waName, consentStatusOnCreate, consentUpdateOnExisting, touchInboundAt } = params;
+  const nowIso = new Date().toISOString();
+
+  let { data: contact, error: selErr } = await svc
+    .from("whatsapp_contacts")
+    .select("*")
+    .eq("clinic_id", clinicId)
+    .eq("phone_number", phoneE164)
+    .eq("is_deleted", false)
+    .limit(1)
+    .maybeSingle();
+
+  if (selErr) {
+    console.error("[whatsapp-webhook] contact lookup error:", selErr.message);
+  }
+
+  if (!contact) {
+    const digits10 = phoneE164.replace(/\D/g, "").slice(-10);
+    const { data: matchingPatient } = digits10.length >= 10
+      ? await svc
+          .from("patients")
+          .select("id")
+          .eq("clinic_id", clinicId)
+          .eq("is_deleted", false)
+          .ilike("phone", `%${digits10}`)
+          .limit(1)
+          .maybeSingle()
+      : { data: null };
+
+    const { data: createdContact, error: createErr } = await svc
+      .from("whatsapp_contacts")
+      .insert({
+        clinic_id: clinicId,
+        phone_number: phoneE164,
+        whatsapp_name: waName || "Patient",
+        patient_id: matchingPatient?.id ?? null,
+        consent_status: consentStatusOnCreate,
+        preferred_language: "en",
+        ...(touchInboundAt ? { last_inbound_at: nowIso } : {}),
+      })
+      .select("*")
+      .single();
+
+    if (createErr) {
+      if (createErr.code === "23505") {
+        // Recover from concurrent webhook race or previously soft-deleted row
+        const { data: recovered, error: recErr } = await svc
+          .from("whatsapp_contacts")
+          .update({
+            is_deleted: false,
+            ...(waName ? { whatsapp_name: waName } : {}),
+            ...(consentUpdateOnExisting ? { consent_status: consentUpdateOnExisting } : {}),
+            ...(touchInboundAt ? { last_inbound_at: nowIso } : {}),
+          })
+          .eq("clinic_id", clinicId)
+          .eq("phone_number", phoneE164)
+          .select("*")
+          .maybeSingle();
+        if (recErr) {
+          console.error("[whatsapp-webhook] contact race recovery error:", recErr.message);
+        }
+        return recovered ?? null;
+      }
+      console.error("[whatsapp-webhook] CRITICAL contact insert failed:", createErr.message, "phone=", redactPhone(phoneE164));
+      return null;
+    }
+    return createdContact;
+  }
+
+  const updates: Record<string, any> = {};
+  if (waName && waName !== contact.whatsapp_name) {
+    updates.whatsapp_name = waName;
+  }
+  if (consentUpdateOnExisting) {
+    updates.consent_status = consentUpdateOnExisting;
+  }
+  if (touchInboundAt) {
+    updates.last_inbound_at = nowIso;
+  }
+  if (!contact.preferred_language) {
+    updates.preferred_language = "en";
+  }
+  if (Object.keys(updates).length > 0) {
+    const { data: updatedC, error: updErr } = await svc
+      .from("whatsapp_contacts")
+      .update(updates)
+      .eq("id", contact.id)
+      .select("*")
+      .single();
+    if (updErr) {
+      console.error("[whatsapp-webhook] contact update error:", updErr.message);
+    }
+    contact = updatedC ?? contact;
+  }
+  return contact;
+}
+
 serve(async (req: Request) => {
   const ackStartMs = Date.now();
   const corsHeaders = getCorsHeaders(req);
@@ -287,28 +393,13 @@ serve(async (req: Request) => {
         }
 
         const { text: echoText, msgType } = extractInboundMessage(echo);
-        let { data: contact } = await svc
-          .from("whatsapp_contacts")
-          .select("*")
-          .eq("clinic_id", clinicId)
-          .eq("phone_number", toE164)
-          .eq("is_deleted", false)
-          .limit(1)
-          .maybeSingle();
-
-        if (!contact) {
-          const { data: createdC } = await svc
-            .from("whatsapp_contacts")
-            .insert({
-              clinic_id: clinicId,
-              phone_number: toE164,
-              whatsapp_name: "Patient",
-              consent_status: "OPTED_IN",
-            })
-            .select("*")
-            .single();
-          contact = createdC;
-        }
+        const contact = await resolveOrCreateWhatsAppContact({
+          svc,
+          clinicId,
+          phoneE164: toE164,
+          waName: null,
+          consentStatusOnCreate: "OPTED_IN",
+        });
         if (!contact) continue;
 
         let { data: conv } = await svc
@@ -411,12 +502,15 @@ serve(async (req: Request) => {
         if (waId && profName) contactNameMap.set(waId, profName);
       }
 
+      const businessDisplayE164 = normalizeE164(String(value?.metadata?.display_phone_number ?? ""));
       const inboundMsgs = Array.isArray(value?.messages) ? value.messages : [];
       for (const msg of inboundMsgs) {
         const wamid = String(msg?.id ?? "").trim();
         const fromRaw = String(msg?.from ?? "").trim();
         const fromE164 = normalizeE164(fromRaw);
         if (!wamid || !fromE164) continue;
+        // Never confuse clinic's own Business number with a patient sender
+        if (businessDisplayE164 && fromE164 === businessDisplayE164) continue;
 
         // Idempotent duplicate webhook event insert (unique index on clinic_id + event_id prevents concurrent doubles)
         const { error: dupEvtErr } = await svc.from("whatsapp_webhook_events").insert({
@@ -436,61 +530,21 @@ serve(async (req: Request) => {
         const upperText = inboundText.trim().toUpperCase();
         const waName = contactNameMap.get(fromRaw) || null;
 
-        // Upsert whatsapp_contacts + auto-link existing patient record if present
-        let { data: contact } = await svc
-          .from("whatsapp_contacts")
-          .select("*")
-          .eq("clinic_id", clinicId)
-          .eq("phone_number", fromE164)
-          .eq("is_deleted", false)
-          .limit(1)
-          .maybeSingle();
+        const consentChoice = STOP_WORDS.has(upperText)
+          ? "OPTED_OUT"
+          : START_WORDS.has(upperText)
+          ? "OPTED_IN"
+          : null;
 
-        if (!contact) {
-          const digits10 = fromE164.replace(/\D/g, "").slice(-10);
-          const { data: matchingPatient } = digits10.length >= 10
-            ? await svc
-                .from("patients")
-                .select("id")
-                .eq("clinic_id", clinicId)
-                .eq("is_deleted", false)
-                .ilike("phone", `%${digits10}`)
-                .limit(1)
-                .maybeSingle()
-            : { data: null };
-
-          const { data: createdContact } = await svc
-            .from("whatsapp_contacts")
-            .insert({
-              clinic_id: clinicId,
-              phone_number: fromE164,
-              whatsapp_name: waName || "Patient",
-              patient_id: matchingPatient?.id ?? null,
-              consent_status: STOP_WORDS.has(upperText) ? "OPTED_OUT" : "OPTED_IN",
-            })
-            .select("*")
-            .single();
-          contact = createdContact;
-        } else {
-          const contactUpdates: Record<string, any> = {};
-          if (waName && waName !== contact.whatsapp_name) {
-            contactUpdates.whatsapp_name = waName;
-          }
-          if (STOP_WORDS.has(upperText)) {
-            contactUpdates.consent_status = "OPTED_OUT";
-          } else if (START_WORDS.has(upperText)) {
-            contactUpdates.consent_status = "OPTED_IN";
-          }
-          if (Object.keys(contactUpdates).length > 0) {
-            const { data: updatedC } = await svc
-              .from("whatsapp_contacts")
-              .update(contactUpdates)
-              .eq("id", contact.id)
-              .select("*")
-              .single();
-            contact = updatedC ?? contact;
-          }
-        }
+        const contact = await resolveOrCreateWhatsAppContact({
+          svc,
+          clinicId,
+          phoneE164: fromE164,
+          waName,
+          consentStatusOnCreate: STOP_WORDS.has(upperText) ? "OPTED_OUT" : "OPTED_IN",
+          consentUpdateOnExisting: consentChoice,
+          touchInboundAt: true,
+        });
 
         if (!contact) continue;
 

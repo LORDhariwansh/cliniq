@@ -74,6 +74,7 @@ const ORDERED_MIGRATIONS = [
   '202612170016_cliniq_whatsapp_engine_and_analytics.sql',
   '202612170017_cliniq_whatsapp_atomic_booking_and_dedup.sql',
   '202612180018_cliniq_whatsapp_coexistence_and_dashboard_stats.sql',
+  '202612180019_cliniq_fix_whatsapp_contacts_defaults.sql',
 ];
 
 const EDGE_FUNCTIONS = [

@@ -1134,3 +1134,63 @@ test('Scenario Q: Human handover & WhatsApp Business App Coexistence webhook enf
   assert.ok(aiAssistSrc.includes('!conv.ai_enabled || cfg?.ai_enabled === false'), 'Simulator must halt AI replies during human takeover');
   assert.ok(jobProcSrc.includes('SKIPPED_PAUSED'), 'Worker must skip queued jobs if human paused AI');
 });
+
+test('Scenario R: Multi-patient isolation & non-restrictive sender routing across 3 independent numbers (+917804877448, +919399480213, +917415672966)', async () => {
+  const webhookSrc = fs.readFileSync(path.join(repoRootDir, 'supabase/functions/whatsapp-webhook/index.ts'), 'utf8');
+  const aiAssistSrc = fs.readFileSync(path.join(repoRootDir, 'supabase/functions/ai-assistant/index.ts'), 'utf8');
+  const sendSrc = fs.readFileSync(path.join(repoRootDir, 'supabase/functions/whatsapp-send/index.ts'), 'utf8');
+  const mig19Src = fs.readFileSync(path.join(repoRootDir, 'supabase/migrations/202612180019_cliniq_fix_whatsapp_contacts_defaults.sql'), 'utf8');
+
+  assert.equal(/7804877448/.test(webhookSrc + aiAssistSrc + sendSrc), false, 'Must NEVER hardcode any test phone number');
+  assert.ok(webhookSrc.includes('preferred_language: "en"'), 'whatsapp-webhook contact insert must supply NOT NULL preferred_language');
+  assert.ok(aiAssistSrc.includes('preferred_language: "en"'), 'ai-assistant simulate contact insert must supply NOT NULL preferred_language');
+  assert.ok(webhookSrc.includes('fromE164 === businessDisplayE164'), 'Webhook must guard against clinic self-number echo');
+  assert.ok(mig19Src.includes('preferred_language SET DEFAULT'), 'Migration 0019 must set DB defaults on whatsapp_contacts');
+
+  // Run 3 interleaved multi-sender conversations on the same shared mock clinic DB
+  const svc = createMockSupabase();
+  const bot1 = createRunner(svc, {
+    conversation: { id: 'conv-p1', contact_id: 'contact-p1' },
+    contact: { id: 'contact-p1', phone_number: '+917804877448', whatsapp_name: 'Patient One' },
+  });
+  const bot2 = createRunner(svc, {
+    conversation: { id: 'conv-p2', contact_id: 'contact-p2' },
+    contact: { id: 'contact-p2', phone_number: '+919399480213', whatsapp_name: 'Patient Two' },
+  });
+  const bot3 = createRunner(svc, {
+    conversation: { id: 'conv-p3', contact_id: 'contact-p3' },
+    contact: { id: 'contact-p3', phone_number: '+917415672966', whatsapp_name: 'Patient Three' },
+  });
+
+  // Interleave all 3 senders cleanly
+  const b1Hi = await bot1.send('Hi', { inboundMessageId: 'wamid.p1.1' });
+  const b2Book = await bot2.send('Book appointment today 2:30 PM', { inboundMessageId: 'wamid.p2.1' });
+  const b3Fee = await bot3.send('What is the consultation fee?', { inboundMessageId: 'wamid.p3.1' });
+
+  assert.equal(b1Hi.nextState.state, 'GREETING');
+  assert.equal(b2Book.nextState.state, 'COLLECTING_PATIENT_DETAILS');
+  assert.equal(b2Book.nextState.selected_slot, '14:30:00');
+  assert.equal(b3Fee.nextState.state, 'GREETING');
+  assert.ok(b3Fee.reply.includes('600'));
+
+  // Patient 2 finishes booking -> Patient 3 tries same 2:30 PM and gets offered alternative cleanly without seeing Patient 2's details
+  await bot2.send('Neha Gupta', { inboundMessageId: 'wamid.p2.2' });
+  const b2Confirm = await bot2.send('yes', { inboundMessageId: 'wamid.p2.3' });
+  assert.equal(b2Confirm.nextState.state, 'BOOKED');
+  const bookedByP2 = svc.tables.appointments[svc.tables.appointments.length - 1];
+
+  const b3Book = await bot3.send('Book today 2:30 PM', { inboundMessageId: 'wamid.p3.2' });
+  assert.equal(b3Book.nextState.state, 'SELECTING_SLOT');
+  assert.equal(b3Book.reply.includes('Neha Gupta'), false, 'Patient 3 must NEVER see Patient 2 identity');
+  const b3Slot = await bot3.send('3:00 PM', { inboundMessageId: 'wamid.p3.3' });
+  assert.equal(b3Slot.nextState.state, 'COLLECTING_PATIENT_DETAILS');
+  await bot3.send('Rohan Verma', { inboundMessageId: 'wamid.p3.4' });
+  const b3Confirm = await bot3.send('yes', { inboundMessageId: 'wamid.p3.5' });
+  assert.equal(b3Confirm.nextState.state, 'BOOKED');
+  const bookedByP3 = svc.tables.appointments[svc.tables.appointments.length - 1];
+
+  assert.notEqual(bookedByP2.patient_id, bookedByP3.patient_id);
+  assert.notEqual(bookedByP2.appointment_number, bookedByP3.appointment_number);
+  assert.equal(bookedByP2.start_time, '14:30:00');
+  assert.equal(bookedByP3.start_time, '15:00:00');
+});

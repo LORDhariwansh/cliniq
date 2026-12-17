@@ -282,7 +282,16 @@ export async function dispatchMetaConversationReply(params: {
   if (resp.ok) {
     return { ok: true, wamid: data?.messages?.[0]?.id };
   }
-  return { ok: false, error: data?.error?.message || `Meta HTTP ${resp.status}` };
+  const eObj = data?.error ?? {};
+  const msg = [
+    eObj.message || `Meta HTTP ${resp.status}`,
+    eObj.code ? `[code ${eObj.code}${eObj.error_subcode ? `/${eObj.error_subcode}` : ""}]` : "",
+    eObj.error_user_msg || eObj.error_data?.details || "",
+    eObj.fbtrace_id ? `(fbtrace_id: ${eObj.fbtrace_id})` : "",
+  ]
+    .filter(Boolean)
+    .join(" — ");
+  return { ok: false, error: msg.slice(0, 450) };
 }
 
 function resolveDoctor(
