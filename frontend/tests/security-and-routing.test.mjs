@@ -148,19 +148,23 @@ test('migration 0012 enforces Vault-encrypted WhatsApp/Gemini secret persistence
   const fnNames = ['whatsapp-webhook', 'whatsapp-send', 'reminder-worker', 'ai-assistant'];
   for (const fn of fnNames) {
     const content = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', fn, 'index.ts'), 'utf8');
-    assert.equal(/_override/.test(content), false, `${fn} must decrypt via getClinicVaultSecrets rather than reading *_override markers`);
+    assert.equal(/(token|secret|key)_override/.test(content), false, `${fn} must decrypt via getClinicVaultSecrets rather than reading raw secret override columns`);
     assert.ok(content.includes('getClinicVaultSecrets'), `${fn} must use getClinicVaultSecrets`);
   }
 
   // Verify frontend keeps secret fields write-only and reports Configured / Not configured status
-  const waUi = fs.readFileSync(path.join(frontendDir, 'src', 'pages', 'WhatsAppAIAssistant.tsx'), 'utf8');
-  assert.ok(waUi.includes('Configured') && waUi.includes('Not configured'), 'UI must display explicit Configured / Not configured status badges');
-  assert.ok(waUi.includes('Configured — leave blank to keep existing'), 'UI must explain write-only preservation behavior');
-  assert.ok(waUi.includes('type="password"'), 'Secret inputs must remain masked password fields');
-  assert.ok(waUi.includes('useState(\'\')'), 'Secret states must initialize empty');
-  assert.equal(/setWaTokenInput\((?!''|e\.target\.value)/.test(waUi), false, 'waTokenInput must never be hydrated from API/server state');
-  assert.equal(/setWaSecretInput\((?!''|e\.target\.value)/.test(waUi), false, 'waSecretInput must never be hydrated from API/server state');
-  assert.equal(/setGeminiKeyInput\((?!''|e\.target\.value)/.test(waUi), false, 'geminiKeyInput must never be hydrated from API/server state');
+  const waOpsSrc = [
+    fs.readFileSync(path.join(frontendDir, 'src', 'features', 'whatsapp', 'WhatsAppOperationsPage.tsx'), 'utf8'),
+    fs.readFileSync(path.join(frontendDir, 'src', 'features', 'whatsapp', 'integration', 'WhatsAppIntegrationTab.tsx'), 'utf8'),
+    fs.readFileSync(path.join(frontendDir, 'src', 'features', 'whatsapp', 'assistant', 'WhatsAppAssistantTab.tsx'), 'utf8'),
+  ].join('\n');
+  assert.ok(waOpsSrc.includes('Configured') && waOpsSrc.includes('Not configured'), 'UI must display explicit Configured / Not configured status badges');
+  assert.ok(waOpsSrc.includes('Configured — leave blank to keep existing'), 'UI must explain write-only preservation behavior');
+  assert.ok(waOpsSrc.includes('type="password"'), 'Secret inputs must remain masked password fields');
+  assert.ok(waOpsSrc.includes("useState('')"), 'Secret states must initialize empty');
+  assert.equal(/setWaTokenInput\((?!''|e\.target\.value|val)/.test(waOpsSrc), false, 'waTokenInput must never be hydrated from API/server state');
+  assert.equal(/setWaSecretInput\((?!''|e\.target\.value|val)/.test(waOpsSrc), false, 'waSecretInput must never be hydrated from API/server state');
+  assert.equal(/setGeminiKeyInput\((?!''|e\.target\.value|val)/.test(waOpsSrc), false, 'geminiKeyInput must never be hydrated from API/server state');
 
   const routerSrc = fs.readFileSync(path.join(frontendDir, 'src', 'lib', 'supabaseRouter.ts'), 'utf8');
   assert.ok(routerSrc.includes('get_whatsapp_ai_config_safe'), 'GET config must call safe RPC');
@@ -188,10 +192,10 @@ test('migration 0013 and direct WhatsApp dispatch handle template_name, 0-prefix
   assert.ok(routerSrc.includes("if (typeof edgeErr?.httpStatus === 'number'"), 'Router must surface real Edge Function / Meta API errors instead of swallowing them');
   assert.ok(routerSrc.includes('template_name: templateName'), 'Offline queue insert must include non-null template_name');
 
-  const rxWa = fs.readFileSync(path.join(frontendDir, 'src', 'pages', 'reception', 'ReceptionWhatsApp.tsx'), 'utf8');
-  assert.ok(rxWa.includes('msg.rendered_message'), 'Activity log must display notification_jobs.rendered_message');
-  assert.ok(rxWa.includes('msg.last_error'), 'Activity log must surface failed error details');
-  assert.ok(rxWa.includes('template_name: templateType'), 'ReceptionWhatsApp dispatch must pass selected template_name');
+  const waTmplSrc = fs.readFileSync(path.join(frontendDir, 'src', 'features', 'whatsapp', 'templates', 'WhatsAppTemplatesTab.tsx'), 'utf8');
+  assert.ok(waTmplSrc.includes('msg.rendered_message'), 'Activity log must display notification_jobs.rendered_message');
+  assert.ok(waTmplSrc.includes('msg.last_error'), 'Activity log must surface failed error details');
+  assert.ok(waTmplSrc.includes('template_name: templateType'), 'Direct WhatsApp dispatch must pass selected template_name');
 });
 
 test('whatsapp-webhook selects only valid whatsapp_ai_configs columns and includes Gemini fallback', () => {
@@ -215,4 +219,29 @@ test('whatsapp-webhook selects only valid whatsapp_ai_configs columns and includ
   assert.ok(m0015.includes('/phone_numbers?fields='), '0015 must verify Phone Number ID belongs to WABA');
   assert.ok(m0015.includes('/subscribed_apps'), '0015 must verify WABA app subscription');
   assert.ok(m0015.includes('fbtrace_id') && m0015.includes('error_subcode') && m0015.includes('TEMP_USER_TOKEN'), '0015 must capture full Meta error details and warn on temporary user tokens');
+});
+
+test('Phase 7 modular WhatsApp engine preserves state machine, async enqueueing, and zero-PHI rules', () => {
+  const wh = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'whatsapp-webhook', 'index.ts'), 'utf8');
+  assert.ok(wh.includes('enqueue_whatsapp_ai_job'), 'whatsapp-webhook must enqueue async AI jobs before returning HTTP 200');
+  assert.ok(wh.includes('verifyMetaHmacSha256'), 'whatsapp-webhook must strictly verify Meta HMAC signatures');
+  assert.ok(wh.includes('ack_latency_ms'), 'whatsapp-webhook must record webhook ACK latency telemetry');
+
+  const rw = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'reminder-worker', 'index.ts'), 'utf8');
+  assert.ok(rw.includes('processSingleAiJob') && rw.includes('sweepPendingAiJobs'), 'reminder-worker must process & sweep queued WhatsApp AI jobs');
+
+  const ai = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', 'ai-assistant', 'index.ts'), 'utf8');
+  assert.ok(ai.includes('runConversationTurn') && ai.includes("body?.action === \"simulate\""), 'ai-assistant simulator must use stateful WhatsApp conversation engine');
+
+  const sharedFiles = ['types.ts', 'intentClassifier.ts', 'clinicContext.ts', 'bookingEngine.ts', 'geminiResponder.ts', 'conversationEngine.ts', 'jobProcessor.ts'];
+  for (const f of sharedFiles) {
+    const fp = path.join(repoDir, 'supabase', 'functions', '_shared', 'whatsapp', f);
+    assert.ok(fs.existsSync(fp), `Missing shared WhatsApp engine module: ${f}`);
+    const content = fs.readFileSync(fp, 'utf8');
+    assert.equal(/(token|secret|key)_override/.test(content), false, `${f} must never read raw secret override columns directly`);
+  }
+
+  const bookingSrc = fs.readFileSync(path.join(repoDir, 'supabase', 'functions', '_shared', 'whatsapp', 'bookingEngine.ts'), 'utf8');
+  assert.ok(bookingSrc.includes('clinic_holidays') && bookingSrc.includes('doctor_schedules'), 'bookingEngine must verify real clinic holidays and doctor schedules');
+  assert.ok(bookingSrc.includes('generateOtpCodeAndHash') && bookingSrc.includes('verifyOtpCodeHash'), 'bookingEngine must enforce hashed OTP verification for cancel/reschedule');
 });

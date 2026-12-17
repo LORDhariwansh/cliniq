@@ -18,13 +18,11 @@ export const CliniqLogo: React.FC<CliniqLogoProps> = ({
   const svgClass = size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-7 h-7' : 'w-5 h-5';
 
   const gradientClass =
-    variant === 'reception'
-      ? 'from-[#4776E6] to-[#0F9D91] shadow-blue-500/20'
-      : variant === 'doctor'
-      ? 'from-[#0F9D91] to-[#8B5CF6] shadow-teal-500/20'
+    variant === 'doctor'
+      ? 'from-blue-600 to-teal-600 shadow-blue-600/20'
       : variant === 'admin'
-      ? 'from-indigo-500 to-purple-600 shadow-indigo-500/20'
-      : 'from-[#0F9D91] via-[#4776E6] to-[#8B5CF6] shadow-teal-500/20';
+      ? 'from-slate-800 to-blue-700 shadow-blue-600/20'
+      : 'from-blue-600 to-blue-700 shadow-blue-600/20';
 
   return (
     <div className="flex items-center gap-3">
@@ -39,8 +37,8 @@ export const CliniqLogo: React.FC<CliniqLogoProps> = ({
       </div>
       {showWordmark && (
         <div className="overflow-hidden">
-          <h1 className="text-base font-extrabold tracking-tight leading-tight">CLINIQ</h1>
-          {subtitle && <p className="text-[11px] font-semibold uppercase tracking-wider opacity-80">{subtitle}</p>}
+          <h1 className="text-base font-extrabold tracking-tight leading-tight text-slate-900">CLINIQ</h1>
+          {subtitle && <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{subtitle}</p>}
         </div>
       )}
     </div>

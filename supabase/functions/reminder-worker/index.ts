@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
+import { processSingleAiJob, sweepPendingAiJobs } from "../_shared/whatsapp/jobProcessor.ts";
 import {
   authenticateStaffCaller,
   createServiceClient,
@@ -38,6 +39,33 @@ serve(async (req: Request) => {
   }
 
   // Enqueue due 24h / 2h / follow-up reminders idempotently inside Postgres
+  let reqBody: Record<string, any> = {};
+  if (req.method === "POST") {
+    try {
+      reqBody = await req.json();
+    } catch {
+      reqBody = {};
+    }
+  }
+
+  if (reqBody?.action === "process_ai_job" && reqBody?.job_id) {
+    const jobId = String(reqBody.job_id);
+    if (scopedClinicId) {
+      const { data: owned } = await svc
+        .from("whatsapp_ai_jobs")
+        .select("clinic_id")
+        .eq("id", jobId)
+        .maybeSingle();
+      if (!owned || String(owned.clinic_id) !== scopedClinicId) {
+        return jsonResponse({ error: "Cross-clinic AI job execution denied" }, 403, req);
+      }
+    }
+    const jobRes = await processSingleAiJob(svc, jobId);
+    return jsonResponse(jobRes, 200, req);
+  }
+
+  const aiSweep = await sweepPendingAiJobs(svc, scopedClinicId, 15);
+
   const { data: enqueued, error: enqErr } = await svc.rpc("enqueue_due_reminders");
   if (enqErr) {
     console.warn("[reminder-worker] enqueue_due_reminders warning:", enqErr.message);
@@ -259,6 +287,7 @@ serve(async (req: Request) => {
       skipped_opt_out: skippedOptOut,
       failed_retrying: failedCount,
       permanently_failed: permanentlyFailed,
+      ai_jobs: aiSweep,
     },
     200,
     req,

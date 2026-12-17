@@ -4,20 +4,20 @@
 
 @layer base {
   * {
-    border-color: #E8ECF4;
+    border-color: #E2E8F0;
   }
   body {
-    background-color: #F7F8FC;
-    color: #20243A;
+    background-color: #F8FAFC;
+    color: #0F172A;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
   h1 {
     font-weight: 700;
-    color: #20243A;
+    color: #0F172A;
   }
   h2, h3, h4 {
     font-weight: 600;
-    color: #20243A;
+    color: #0F172A;
   }
 }
 
@@ -46,5 +46,5 @@
 }
 
 .animate-fadeIn {
-  animation: fadeIn 0.2s ease-out forwards;
+  animation: fadeIn 0.18s ease-out forwards;
 }

@@ -1,4 +1,6 @@
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
+import { normalizeE164 } from "../_shared/security.ts";
+import { runConversationTurn } from "../_shared/whatsapp/conversationEngine.ts";
 import {
   authenticateStaffCaller,
   createServiceClient,
@@ -80,6 +82,152 @@ serve(async (req: Request) => {
     body = await req.json();
   } catch {
     return jsonResponse({ error: "Invalid JSON body" }, 400, req);
+  }
+
+  // Handle stateful Reception WhatsApp AI Simulator requests cleanly
+  if (body?.action === "simulate") {
+    const simPhone = normalizeE164(body?.phone_number) || "+919820111221";
+    const simName = String(body?.whatsapp_name ?? "Patient").trim() || "Patient";
+    const simText = String(body?.message_text ?? body?.message ?? "").trim() || "Hi";
+    const buttonId = typeof body?.button_id === "string" ? body.button_id : null;
+
+    let { data: contact } = await svc
+      .from("whatsapp_contacts")
+      .select("*")
+      .eq("clinic_id", auth.clinicId)
+      .eq("phone_number", simPhone)
+      .eq("is_deleted", false)
+      .limit(1)
+      .maybeSingle();
+
+    if (!contact) {
+      const { data: createdC } = await svc
+        .from("whatsapp_contacts")
+        .insert({
+          clinic_id: auth.clinicId,
+          phone_number: simPhone,
+          whatsapp_name: simName,
+          consent_status: "OPTED_IN",
+        })
+        .select("*")
+        .single();
+      contact = createdC;
+    }
+
+    if (!contact) {
+      return jsonResponse({ error: "Failed to initialize simulator contact" }, 500, req);
+    }
+
+    let { data: conv } = await svc
+      .from("whatsapp_conversations")
+      .select("*")
+      .eq("clinic_id", auth.clinicId)
+      .eq("contact_id", contact.id)
+      .eq("is_deleted", false)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!conv) {
+      const { data: createdConv } = await svc
+        .from("whatsapp_conversations")
+        .insert({
+          clinic_id: auth.clinicId,
+          contact_id: contact.id,
+          status: "OPEN",
+          ai_enabled: true,
+          conversation_state: { state: "NEW" },
+          unread_count: 1,
+          last_message_preview: simText.slice(0, 200),
+          last_message_at: new Date().toISOString(),
+        })
+        .select("*")
+        .single();
+      conv = createdConv;
+    }
+
+    if (!conv) {
+      return jsonResponse({ error: "Failed to initialize simulator conversation" }, 500, req);
+    }
+
+    await svc.from("whatsapp_messages").insert({
+      clinic_id: auth.clinicId,
+      conversation_id: conv.id,
+      direction: "INBOUND",
+      sender_type: "PATIENT",
+      message_type: buttonId ? "INTERACTIVE" : "TEXT",
+      message_content: simText.slice(0, 2000),
+      structured_payload: { simulated: true, ...(buttonId ? { button_id: buttonId } : {}) },
+      delivery_status: "SIMULATED",
+    });
+
+    const [{ data: cfg }, vaultSecrets] = await Promise.all([
+      svc
+        .from("whatsapp_ai_configs")
+        .select("ai_enabled, gemini_model, system_instructions, greeting_message, booking_behavior, temperature, max_history_turns, auto_handover_on_unknown, unknown_threshold, require_otp_for_cancel_reschedule, cancellation_cutoff_hours")
+        .eq("clinic_id", auth.clinicId)
+        .eq("is_deleted", false)
+        .limit(1)
+        .maybeSingle(),
+      getClinicVaultSecrets(svc, auth.clinicId),
+    ]);
+
+    const geminiKey = String(vaultSecrets.gemini_api_key || Deno.env.get("GEMINI_API_KEY") || "").trim();
+    const outcome = await runConversationTurn({
+      svc,
+      clinicId: auth.clinicId,
+      conversation: conv as any,
+      contact: contact as any,
+      inboundText: simText,
+      buttonId,
+      aiConfig: (cfg || {}) as any,
+      geminiApiKey: geminiKey,
+    });
+
+    await svc
+      .from("whatsapp_conversations")
+      .update({
+        conversation_state: outcome.nextStateContext,
+        current_intent: outcome.intent,
+        status: outcome.handover ? "HUMAN_REQUIRED" : outcome.intent === "OPT_OUT" ? "RESOLVED" : "ACTIVE",
+        ai_enabled: outcome.handover || outcome.intent === "OPT_OUT" ? false : true,
+        handover_reason: outcome.handover ? outcome.intent : null,
+        last_message_preview: outcome.reply.slice(0, 200),
+        last_message_at: new Date().toISOString(),
+      })
+      .eq("id", conv.id);
+
+    await svc.from("whatsapp_messages").insert({
+      clinic_id: auth.clinicId,
+      conversation_id: conv.id,
+      direction: "OUTBOUND",
+      sender_type: outcome.intent === "OPT_OUT" || outcome.intent === "MEDICAL_EMERGENCY" ? "SYSTEM" : "AI_BOT",
+      message_type: outcome.buttons ? "INTERACTIVE" : "TEXT",
+      message_content: outcome.reply,
+      structured_payload: {
+        simulated: true,
+        intent: outcome.intent,
+        state: outcome.stateAfter,
+        ...(outcome.buttons ? { buttons: outcome.buttons } : {}),
+      },
+      delivery_status: "SIMULATED",
+      ai_latency_ms: outcome.aiLatencyMs,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        conversation_id: conv.id,
+        intent: outcome.intent,
+        state: outcome.stateAfter,
+        reply: outcome.reply,
+        buttons: outcome.buttons,
+        handover: outcome.handover,
+        ai_latency_ms: outcome.aiLatencyMs,
+      },
+      200,
+      req,
+    );
   }
 
   const userMessage = String(body?.message ?? "").trim();

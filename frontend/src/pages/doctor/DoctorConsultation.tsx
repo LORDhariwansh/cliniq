@@ -125,9 +125,10 @@ export const DoctorConsultation: React.FC = () => {
   const [photoNotes, setPhotoNotes] = useState('');
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
 
-  // Finishing State
+  // Finishing & Draft State
   const [isFinishing, setIsFinishing] = useState(false);
   const [isCompleted, setIsCompleted] = useState(false);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [generatedRxNumber, setGeneratedRxNumber] = useState('');
   const [generatedRxUuid, setGeneratedRxUuid] = useState<string | null>(null);
   const [whatsappDispatchStatus, setWhatsappDispatchStatus] = useState<string | null>(null);
@@ -284,15 +285,23 @@ export const DoctorConsultation: React.FC = () => {
         last_visit: lastVisitLabel,
       });
 
-      // Reset clinical documentation for this patient cleanly
-      setChiefComplaint(targetAppt?.chief_complaint || ptData.medical_history?.chief_complaint || '');
-      setHistoryOfIllness('');
-      setExamFindings('');
-      setProvisionalDiagnosis('');
-      setBodyPins([]);
-      setMedicines([]);
-      setGeneralAdvice('Gentle non-foaming cleanser twice daily. Broad-spectrum SPF 50 sunscreen in the morning.');
-      setFollowupDays(14);
+      // Reset clinical documentation for this patient cleanly, then restore draft if present
+      let restoredDraft: any = null;
+      try {
+        const rawDraft = localStorage.getItem(`cliniq_consult_draft_${ptData.id}`);
+        if (rawDraft) restoredDraft = JSON.parse(rawDraft);
+      } catch {
+        restoredDraft = null;
+      }
+      setChiefComplaint(restoredDraft?.chiefComplaint ?? (targetAppt?.chief_complaint || ptData.medical_history?.chief_complaint || ''));
+      setHistoryOfIllness(restoredDraft?.historyOfIllness ?? '');
+      setExamFindings(restoredDraft?.examFindings ?? '');
+      setProvisionalDiagnosis(restoredDraft?.provisionalDiagnosis ?? '');
+      setBodyPins(Array.isArray(restoredDraft?.bodyPins) ? restoredDraft.bodyPins : []);
+      setMedicines(Array.isArray(restoredDraft?.medicines) ? restoredDraft.medicines : []);
+      setGeneralAdvice(restoredDraft?.generalAdvice ?? 'Gentle non-foaming cleanser twice daily. Broad-spectrum SPF 50 sunscreen in the morning.');
+      setFollowupDays(Number(restoredDraft?.followupDays ?? 14));
+      setDraftSavedAt(restoredDraft?.savedAt ?? null);
       setActiveTab('clinical');
     } catch (err: any) {
       setLoadError(err?.message || 'Unable to load active consultation from database.');
@@ -490,6 +499,14 @@ export const DoctorConsultation: React.FC = () => {
         }
       }
 
+      if (patient?.id) {
+        try {
+          localStorage.removeItem(`cliniq_consult_draft_${patient.id}`);
+          setDraftSavedAt(null);
+        } catch {
+          // Ignore
+        }
+      }
       setIsCompleted(true);
     } catch (err: any) {
       setActionError(err?.message || 'Failed to finalize consultation. Please verify required fields.');
@@ -524,6 +541,30 @@ export const DoctorConsultation: React.FC = () => {
       navigate(`/doctor/consultation?patient=${next.patient_id}&appt=${next.id}`);
     } catch (err: any) {
       setActionError(err?.message || 'Unable to load next waiting patient');
+    }
+  };
+
+  const handleSaveDraft = () => {
+    if (!patient?.id) return;
+    const timestamp = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    try {
+      localStorage.setItem(
+        `cliniq_consult_draft_${patient.id}`,
+        JSON.stringify({
+          chiefComplaint,
+          historyOfIllness,
+          examFindings,
+          provisionalDiagnosis,
+          bodyPins,
+          medicines,
+          generalAdvice,
+          followupDays,
+          savedAt: timestamp,
+        }),
+      );
+      setDraftSavedAt(timestamp);
+    } catch {
+      setActionError('Unable to persist consultation draft in browser storage.');
     }
   };
 
@@ -998,7 +1039,19 @@ export const DoctorConsultation: React.FC = () => {
             <span>Automatically queue digital Rx PDF to WhatsApp when finalized</span>
           </label>
 
-          <div className="flex gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {draftSavedAt && (
+              <span className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-xl">
+                Draft saved at {draftSavedAt}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleSaveDraft}
+              className="px-4 py-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 font-bold text-sm hover:bg-blue-100 transition-colors"
+            >
+              Save Draft
+            </button>
             <button
               type="button"
               onClick={handleHoldEncounter}

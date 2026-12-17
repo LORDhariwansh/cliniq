@@ -245,13 +245,40 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
         status: a.status,
       }));
 
+    const recentActivity = [
+      ...appts.slice(0, 6).map((a: any) => ({
+        id: `appt-${a.id}`,
+        title: `${a.patients?.full_name || 'Patient'} (${a.appointment_number})`,
+        detail: `${a.status} • ${a.start_time ? String(a.start_time).slice(0, 5) : 'Walk-in'} with ${a.doctors?.full_name || 'Doctor'}`,
+        type: 'APPOINTMENT',
+        status: a.status,
+      })),
+    ];
+
     return {
       ...s,
       patients_waiting: s.waiting_patients ?? 0,
       cancelled_appointments: appts.filter((a: any) => a.status === 'CANCELLED').length,
       live_queue: liveQueue,
       upcoming_appointments: upcoming,
+      recent_activity: recentActivity,
     };
+  }
+
+  if (path === '/auth/me' && (method === 'PUT' || method === 'PATCH')) {
+    const ctx = await getMyContext();
+    const { data, error } = await client
+      .from('users')
+      .update({
+        ...(bodyObj.full_name !== undefined ? { full_name: String(bodyObj.full_name).trim() } : {}),
+        ...(bodyObj.phone !== undefined ? { phone: String(bodyObj.phone).trim() } : {}),
+      })
+      .eq('id', ctx.userId)
+      .eq('clinic_id', ctx.clinicId)
+      .select('id, clinic_id, full_name, email, phone')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
   }
 
   // ---------------- CLINIC & SETTINGS ----------------
@@ -360,6 +387,32 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     return data;
   }
 
+  const docUpdateMatch = path.match(/^\/clinic\/doctors\/([0-9a-f-]+)$/i);
+  if (docUpdateMatch && (method === 'PUT' || method === 'PATCH')) {
+    const ctx = await getMyContext();
+    const patch: Record<string, any> = {
+      ...(bodyObj.full_name !== undefined ? { full_name: bodyObj.full_name } : {}),
+      ...(bodyObj.qualification !== undefined ? { qualification: bodyObj.qualification } : {}),
+      ...(bodyObj.specialization !== undefined ? { specialization: bodyObj.specialization } : {}),
+      ...(bodyObj.registration_number !== undefined ? { registration_number: bodyObj.registration_number } : {}),
+      ...(bodyObj.consultation_fee !== undefined ? { consultation_fee: Number(bodyObj.consultation_fee) } : {}),
+      ...(bodyObj.appointment_duration !== undefined ? { appointment_duration: Number(bodyObj.appointment_duration) } : {}),
+      ...(bodyObj.signature_image_url !== undefined ? { signature_image_url: bodyObj.signature_image_url } : {}),
+      ...(bodyObj.phone !== undefined ? { phone: bodyObj.phone } : {}),
+      ...(bodyObj.email !== undefined ? { email: bodyObj.email } : {}),
+      updated_at: new Date().toISOString(),
+    };
+    const { data, error } = await client
+      .from('doctors')
+      .update(patch)
+      .eq('clinic_id', ctx.clinicId)
+      .eq('id', docUpdateMatch[1])
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    return data;
+  }
+
   if (path === '/clinic/rooms' && method === 'GET') {
     const ctx = await getMyContext();
     const { data, error } = await client
@@ -370,6 +423,33 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       .order('name', { ascending: true });
     if (error) throw new Error(error.message);
     return data || [];
+  }
+
+  if (path === '/clinic/schedules' && method === 'GET') {
+    const ctx = await getMyContext();
+    const [{ data: schedules, error: sErr }, { data: holidays }] = await Promise.all([
+      client
+        .from('doctor_schedules')
+        .select('*, doctors(full_name, specialization)')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('is_deleted', false)
+        .order('day_of_week', { ascending: true }),
+      client
+        .from('clinic_holidays')
+        .select('*')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('is_deleted', false)
+        .order('holiday_date', { ascending: true }),
+    ]);
+    if (sErr) throw new Error(sErr.message);
+    return {
+      schedules: (schedules || []).map((row: any) => ({
+        ...row,
+        doctor_name: row.doctors?.full_name || 'Clinic Doctor',
+        specialization: row.doctors?.specialization || 'Dermatology',
+      })),
+      holidays: holidays || [],
+    };
   }
 
   if (path === '/clinic/rooms' && method === 'POST') {
@@ -548,7 +628,10 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
   if (path === '/appointments' && method === 'GET') {
     const ctx = await getMyContext();
     const aptDate = query.get('appointment_date');
+    const startDate = query.get('start_date');
+    const endDate = query.get('end_date');
     const docId = query.get('doctor_id');
+    const patientId = query.get('patient_id');
     const status = query.get('status');
     let req = client
       .from('appointments')
@@ -557,9 +640,12 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       .eq('is_deleted', false)
       .order('appointment_date', { ascending: false })
       .order('start_time', { ascending: true })
-      .limit(200);
+      .limit(250);
     if (aptDate) req = req.eq('appointment_date', aptDate);
+    if (startDate) req = req.gte('appointment_date', startDate);
+    if (endDate) req = req.lte('appointment_date', endDate);
     if (docId) req = req.eq('doctor_id', docId);
+    if (patientId) req = req.eq('patient_id', patientId);
     if (status && status !== 'ALL') req = req.eq('status', status);
     const { data, error } = await req;
     if (error) throw new Error(error.message);
@@ -583,6 +669,58 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       }
       throw new Error(error.message);
     }
+    return data;
+  }
+
+  const apptPatchMatch = path.match(/^\/appointments\/([0-9a-f-]+)$/i);
+  if (apptPatchMatch && (method === 'PUT' || method === 'PATCH')) {
+    const ctx = await getMyContext();
+    const apptId = apptPatchMatch[1];
+    const targetDate = String(bodyObj.appointment_date || '');
+    const targetStart = String(bodyObj.start_time || '');
+    const targetEnd = String(bodyObj.end_time || '');
+    const targetDoctor = String(bodyObj.doctor_id || '');
+
+    if (targetDate && targetStart && targetDoctor) {
+      const { data: conflicts } = await client
+        .from('appointments')
+        .select('id, start_time, end_time')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('doctor_id', targetDoctor)
+        .eq('appointment_date', targetDate)
+        .eq('is_deleted', false)
+        .neq('id', apptId)
+        .not('status', 'in', '("CANCELLED","NO_SHOW")');
+
+      const clash = (conflicts || []).some((c: any) => {
+        const s = String(c.start_time).slice(0, 5);
+        const e = String(c.end_time).slice(0, 5);
+        return targetStart.slice(0, 5) < e && (targetEnd || '23:59').slice(0, 5) > s;
+      });
+      if (clash) {
+        throw new Error('COLLISION: Selected doctor already has an active appointment in that time slot.');
+      }
+    }
+
+    const patch: Record<string, any> = {
+      ...(targetDate ? { appointment_date: targetDate } : {}),
+      ...(targetStart ? { start_time: targetStart } : {}),
+      ...(targetEnd ? { end_time: targetEnd } : {}),
+      ...(bodyObj.duration_minutes ? { duration_minutes: Number(bodyObj.duration_minutes) } : {}),
+      ...(targetDoctor ? { doctor_id: targetDoctor } : {}),
+      ...(bodyObj.notes !== undefined ? { notes: bodyObj.notes } : {}),
+      ...(bodyObj.status ? { status: bodyObj.status } : {}),
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await client
+      .from('appointments')
+      .update(patch)
+      .eq('clinic_id', ctx.clinicId)
+      .eq('id', apptId)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
     return data;
   }
 
@@ -863,6 +1001,25 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     return data;
   }
 
+  if (path === '/billing/payments' && method === 'GET') {
+    const ctx = await getMyContext();
+    const { data, error } = await client
+      .from('payments')
+      .select('*, invoices(invoice_number, total_amount), patients(full_name, patient_id)')
+      .eq('clinic_id', ctx.clinicId)
+      .eq('is_deleted', false)
+      .order('created_at', { ascending: false })
+      .limit(150);
+    if (error) throw new Error(error.message);
+    return (data || []).map((p: any) => ({
+      ...p,
+      invoice_number: p.invoices?.invoice_number || 'INV',
+      invoice_total: p.invoices?.total_amount ?? 0,
+      patient_name: p.patients?.full_name || 'Patient',
+      patient_code: p.patients?.patient_id || '',
+    }));
+  }
+
   const invPayMatch = path.match(/^\/billing\/invoices\/([0-9a-f-]+)\/payments$/i);
   if (invPayMatch && method === 'POST') {
     const { data, error } = await client.rpc('record_payment_atomic', {
@@ -1024,6 +1181,58 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     return data;
   }
 
+  if (path === '/inventory/usage' && method === 'GET') {
+    const ctx = await getMyContext();
+    const { data, error } = await client
+      .from('pharmacy_sale_items')
+      .select('*, pharmacy_sales(sale_number, sale_date, payment_method)')
+      .eq('clinic_id', ctx.clinicId)
+      .eq('is_deleted', false)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw new Error(error.message);
+    return (data || []).map((row: any) => ({
+      ...row,
+      sale_number: row.pharmacy_sales?.sale_number || 'RX-DISP',
+      sale_date: row.pharmacy_sales?.sale_date || String(row.created_at || '').slice(0, 10),
+    }));
+  }
+
+  if (path === '/reports/clinical' && method === 'GET') {
+    const ctx = await getMyContext();
+    const [{ data: encs, error: encErr }, { data: diags }, { data: pts }, { data: fups }] = await Promise.all([
+      client.from('encounters').select('id, encounter_date, encounter_type, follow_up_date').eq('clinic_id', ctx.clinicId).eq('is_deleted', false).limit(500),
+      client.from('diagnoses').select('diagnosis_name, category').eq('clinic_id', ctx.clinicId).eq('is_deleted', false).limit(500),
+      client.from('patients').select('id, gender').eq('clinic_id', ctx.clinicId).eq('is_deleted', false).limit(1000),
+      client.rpc('get_followup_queue'),
+    ]);
+    if (encErr) throw new Error(encErr.message);
+
+    const diagCounts: Record<string, number> = {};
+    (diags || []).forEach((d: any) => {
+      const k = d.diagnosis_name || 'Unspecified';
+      diagCounts[k] = (diagCounts[k] || 0) + 1;
+    });
+    const topDiagnoses = Object.entries(diagCounts)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10);
+
+    const genderCounts: Record<string, number> = {};
+    (pts || []).forEach((p: any) => {
+      const g = p.gender || 'Other';
+      genderCounts[g] = (genderCounts[g] || 0) + 1;
+    });
+
+    return {
+      total_consultations: (encs || []).length,
+      total_patients: (pts || []).length,
+      gender_breakdown: genderCounts,
+      top_diagnoses: topDiagnoses,
+      followup_items: Array.isArray(fups) ? fups : [],
+    };
+  }
+
   // ---------------- NOTIFICATIONS & WHATSAPP AI ----------------
   if (path === '/notifications/status' && method === 'GET') {
     const { data: cfg } = await client.rpc('get_whatsapp_ai_config_safe');
@@ -1111,6 +1320,47 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     const { data, error } = await client.rpc('get_whatsapp_ai_overview');
     if (error) throw new Error(error.message);
     return data;
+  }
+
+  if (path === '/whatsapp-ai/analytics' && method === 'GET') {
+    const { data, error } = await client.rpc('get_whatsapp_analytics');
+    if (error) throw new Error(error.message);
+    return data;
+  }
+
+  if (path === '/whatsapp-ai/appointments' && method === 'GET') {
+    const ctx = await getMyContext();
+    const [{ data: appts }, { data: convs }] = await Promise.all([
+      client
+        .from('appointments')
+        .select('*, patients(full_name, patient_id, phone), doctors(full_name)')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('source', 'WHATSAPP')
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false })
+        .limit(80),
+      client
+        .from('whatsapp_conversations')
+        .select('*, whatsapp_contacts(phone_number, whatsapp_name)')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('is_deleted', false)
+        .order('last_message_at', { ascending: false })
+        .limit(60),
+    ]);
+    return {
+      appointments: (appts || []).map((a: any) => ({
+        ...a,
+        patient_name: a.patients?.full_name || 'Patient',
+        patient_code: a.patients?.patient_id || '',
+        patient_phone: a.patients?.phone || '',
+        doctor_name: a.doctors?.full_name || 'Doctor',
+      })),
+      requests: (convs || []).filter((c: any) => {
+        const st = String(c?.conversation_state?.state || '').toUpperCase();
+        return ['SELECTING_DOCTOR', 'FETCHING_AVAILABILITY', 'SELECTING_SLOT', 'AWAITING_CONFIRMATION', 'BOOKING', 'CANCELLATION', 'RESCHEDULING'].includes(st)
+          || ['BOOKING', 'CANCELLATION', 'RESCHEDULING'].includes(String(c.current_intent || '').toUpperCase());
+      }),
+    };
   }
 
   if (path === '/whatsapp-ai/conversations' && method === 'GET') {
@@ -1221,6 +1471,8 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       ai_enabled: bodyObj.ai_enabled,
       gemini_model: bodyObj.gemini_model,
       system_instructions: bodyObj.system_instructions,
+      greeting_message: bodyObj.greeting_message,
+      booking_behavior: bodyObj.booking_behavior,
       supported_languages: bodyObj.supported_languages,
       temperature: bodyObj.temperature,
       max_history_turns: bodyObj.max_history_turns,
@@ -1407,17 +1659,31 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
         clinic_code: reg.clinic_code,
         installation_id: reg.supabase_project_ref,
         machine_name: reg.supabase_project_url,
-        app_version: `schema-${reg.database_schema_version || '0009'}`,
+        supabase_project_url: reg.supabase_project_url,
+        supabase_publishable_key: reg.supabase_publishable_key,
+        database_schema_version: reg.database_schema_version || '0015',
+        meta_business_id: reg.meta_business_id,
+        whatsapp_business_account_id: reg.whatsapp_business_account_id,
+        whatsapp_phone_number_id: reg.whatsapp_phone_number_id,
+        ai_connection_status: reg.ai_connection_status,
+        onboarding_status: reg.onboarding_status,
+        clinic_status: reg.clinic_status,
+        app_version: `schema-${reg.database_schema_version || '0015'}`,
         os_version: 'Supabase Cloud + Vercel Web',
         database_engine: 'PostgreSQL 17 (BYOS Tenant)',
-        status: reg.clinic_status === 'ACTIVE' && reg.supabase_connection_status === 'CONNECTED' ? 'ONLINE' : reg.supabase_connection_status || 'NEEDS_ATTENTION',
+        status:
+          reg.clinic_status === 'SUSPENDED'
+            ? 'SUSPENDED'
+            : reg.clinic_status === 'ACTIVE' && reg.supabase_connection_status === 'CONNECTED'
+            ? 'ONLINE'
+            : reg.supabase_connection_status || 'NEEDS_ATTENTION',
         last_heartbeat_at: reg.last_health_check_at || reg.updated_at,
         database_status: reg.supabase_connection_status,
         backup_status: 'SUPABASE_MANAGED',
         integration_status: reg.whatsapp_connection_status,
         license_type: reg.onboarding_status || 'BYOS_SAAS',
         is_active: reg.clinic_status === 'ACTIVE',
-        notes: reg.health_summary?.notes || `Schema ${reg.database_schema_version} • WhatsApp: ${reg.whatsapp_connection_status}`,
+        notes: reg.health_summary?.notes || `Schema ${reg.database_schema_version || '0015'} • WhatsApp: ${reg.whatsapp_connection_status}`,
       }));
     }
 
@@ -1428,32 +1694,148 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     }));
   }
 
+  if (path === '/admin/clinics' && method === 'POST') {
+    const pubKey = String(bodyObj.supabase_publishable_key || '').trim();
+    if (pubKey && (pubKey.startsWith('sb_secret_') || pubKey.includes('service_role'))) {
+      throw new Error('Security check: never register service_role or secret keys in platform metadata.');
+    }
+    const projUrl = String(bodyObj.supabase_project_url || '').trim().replace(/\/+$/, '');
+    const projRefMatch = projUrl.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i);
+    const { data, error } = await client
+      .from('saas_clinic_registry')
+      .insert({
+        clinic_code: String(bodyObj.clinic_code || '').trim().toUpperCase(),
+        clinic_name: String(bodyObj.clinic_name || '').trim(),
+        clinic_slug: String(bodyObj.clinic_slug || '').trim().toLowerCase(),
+        clinic_status: bodyObj.clinic_status || 'ONBOARDING',
+        supabase_project_ref: String(bodyObj.supabase_project_ref || projRefMatch?.[1] || '').trim(),
+        supabase_project_url: projUrl,
+        supabase_publishable_key: pubKey,
+        supabase_connection_status: bodyObj.supabase_connection_status || 'CONNECTED',
+        database_schema_version: bodyObj.database_schema_version || '0015',
+        whatsapp_connection_status: 'NOT_CONFIGURED',
+        ai_connection_status: 'NOT_CONFIGURED',
+        onboarding_status: 'IN_PROGRESS',
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    await client.from('saas_onboarding_events').insert({
+      registry_id: data.id,
+      step_key: 'CLINIC_REGISTERED',
+      status: 'SUCCESS',
+      summary: `Clinic ${data.clinic_name} (${data.clinic_slug}) registered in CLINIQ SaaS control plane.`,
+    });
+    return data;
+  }
+
+  const adminClinicMatch = path.match(/^\/admin\/clinics\/([0-9a-f-]+)$/i);
+  if (adminClinicMatch && (method === 'PATCH' || method === 'PUT')) {
+    const clinicRegId = adminClinicMatch[1];
+    const patch: Record<string, any> = {
+      ...(bodyObj.clinic_name !== undefined ? { clinic_name: bodyObj.clinic_name } : {}),
+      ...(bodyObj.clinic_status !== undefined ? { clinic_status: bodyObj.clinic_status } : {}),
+      ...(bodyObj.supabase_connection_status !== undefined ? { supabase_connection_status: bodyObj.supabase_connection_status } : {}),
+      ...(bodyObj.database_schema_version !== undefined ? { database_schema_version: bodyObj.database_schema_version } : {}),
+      ...(bodyObj.whatsapp_connection_status !== undefined ? { whatsapp_connection_status: bodyObj.whatsapp_connection_status } : {}),
+      ...(bodyObj.ai_connection_status !== undefined ? { ai_connection_status: bodyObj.ai_connection_status } : {}),
+      last_health_check_at: new Date().toISOString(),
+    };
+    const { data, error } = await client
+      .from('saas_clinic_registry')
+      .update(patch)
+      .eq('id', clinicRegId)
+      .select('*')
+      .single();
+    if (error) throw new Error(error.message);
+    await client.from('saas_onboarding_events').insert({
+      registry_id: clinicRegId,
+      step_key: 'CLINIC_STATUS_UPDATED',
+      status: 'SUCCESS',
+      summary: `Updated ${data.clinic_name}: status=${data.clinic_status}, supabase=${data.supabase_connection_status}`,
+    });
+    return data;
+  }
+
+  if (path === '/admin/integrations' && method === 'GET') {
+    const [{ data: regRows, error }, { data: routes }] = await Promise.all([
+      client.from('saas_clinic_registry').select('*').eq('is_deleted', false).order('updated_at', { ascending: false }),
+      client.from('saas_webhook_routing').select('*').eq('is_deleted', false),
+    ]);
+    if (error) throw new Error(error.message);
+    return {
+      clinics: regRows || [],
+      routes: routes || [],
+    };
+  }
+
+  if (path === '/admin/audit-events' && method === 'GET') {
+    const [{ data: events }, { data: sessions }] = await Promise.all([
+      client
+        .from('saas_onboarding_events')
+        .select('*, saas_clinic_registry(clinic_name, clinic_slug)')
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false })
+        .limit(50),
+      client
+        .from('remote_support_sessions')
+        .select('*')
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false })
+        .limit(30),
+    ]);
+    return {
+      onboarding_events: (events || []).map((e: any) => ({
+        ...e,
+        clinic_name: e.saas_clinic_registry?.clinic_name || 'Platform Clinic',
+      })),
+      remote_sessions: sessions || [],
+    };
+  }
+
   if (path === '/admin/overview' && method === 'GET') {
-    const [{ data: regClinics }, { data: clinics }, { data: insts }, { data: tcks }] = await Promise.all([
-      client.from('saas_clinic_registry').select('clinic_status, supabase_connection_status, whatsapp_connection_status, database_schema_version').eq('is_deleted', false),
+    const [{ data: regClinics }, { data: clinics }, { data: insts }, { data: tcks }, { data: events }] = await Promise.all([
+      client.from('saas_clinic_registry').select('*').eq('is_deleted', false),
       client.from('clinics').select('id').eq('is_deleted', false),
       client.from('clinic_installations').select('status, app_version, integration_status').eq('is_deleted', false),
       client.from('support_tickets').select('status, priority').eq('is_deleted', false),
+      client
+        .from('saas_onboarding_events')
+        .select('*, saas_clinic_registry(clinic_name)')
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false })
+        .limit(10),
     ]);
     const regList = regClinics || [];
     const instList = insts || [];
     const tckList = tcks || [];
     const versions: Record<string, number> = {};
     regList.forEach((r: any) => {
-      const v = `schema-${r.database_schema_version || '0009'}`;
+      const v = `schema-${r.database_schema_version || '0015'}`;
       versions[v] = (versions[v] || 0) + 1;
     });
     const totalClinics = regList.length > 0 ? regList.length : (clinics || []).length;
     const activeCount = regList.length > 0
-      ? regList.filter((r: any) => r.clinic_status === 'ACTIVE' && r.supabase_connection_status === 'CONNECTED').length
+      ? regList.filter((r: any) => r.clinic_status === 'ACTIVE').length
       : instList.filter((i: any) => i.status === 'ONLINE').length;
+    const inactiveCount = Math.max(0, totalClinics - activeCount);
+    const failedIntegrations = regList.filter(
+      (r: any) =>
+        r.whatsapp_connection_status === 'ERROR' ||
+        r.whatsapp_connection_status === 'NEEDS_ATTENTION' ||
+        r.supabase_connection_status === 'ERROR',
+    ).length;
 
     return {
       total_clinics: totalClinics,
       active_installations: activeCount,
-      offline_installations: Math.max(0, totalClinics - activeCount),
-      degraded_installations: regList.filter((r: any) => r.whatsapp_connection_status === 'NEEDS_ATTENTION').length,
+      offline_installations: inactiveCount,
+      degraded_installations: failedIntegrations,
       version_distribution: versions,
+      recent_onboarding_events: (events || []).map((e: any) => ({
+        ...e,
+        clinic_name: e.saas_clinic_registry?.clinic_name || 'Platform Clinic',
+      })),
       integration_health: {
         whatsapp: regList.some((r: any) => r.whatsapp_connection_status === 'CONNECTED') ? 'CONNECTED' : 'NEEDS_ATTENTION',
         sms: 'NOT_CONFIGURED',
@@ -1468,23 +1850,49 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       },
       pending_tickets_count: tckList.filter((t: any) => ['OPEN', 'IN_PROGRESS'].includes(t.status)).length,
       critical_tickets_count: tckList.filter((t: any) => t.priority === 'CRITICAL' && t.status !== 'CLOSED').length,
-      recent_errors_count: 0,
+      recent_errors_count: failedIntegrations,
     };
   }
 
   if (path === '/admin/monitoring' && method === 'GET') {
+    const t0 = performance.now();
+    const [{ data: regList, error: regErr }, { data: events }, { data: routes }, { data: sessions }] = await Promise.all([
+      client.from('saas_clinic_registry').select('id, clinic_name, supabase_connection_status, whatsapp_connection_status, last_health_check_at').eq('is_deleted', false),
+      client.from('saas_onboarding_events').select('id, created_at, step_key, status, summary').eq('is_deleted', false).order('created_at', { ascending: false }).limit(20),
+      client.from('saas_webhook_routing').select('id, is_active, last_routed_at').eq('is_deleted', false),
+      client.from('remote_support_sessions').select('id').eq('is_active', true).eq('is_deleted', false),
+    ]);
+    const apiLatencyMs = Math.round(performance.now() - t0);
+    const activeWa = (regList || []).some((r: any) => r.whatsapp_connection_status === 'CONNECTED');
+    const needsAttn = (regList || []).some((r: any) => ['NEEDS_ATTENTION', 'ERROR'].includes(r.whatsapp_connection_status));
+
     return {
-      system_status: 'ONLINE',
-      api_health: 'SUPABASE_POSTGREST_HEALTHY',
-      database_status: 'CONNECTED',
+      system_status: regErr ? 'DEGRADED' : 'ONLINE',
+      api_health: regErr ? 'POSTGREST_ERROR' : 'HEALTHY',
+      api_latency_ms: apiLatencyMs,
+      database_status: regErr ? 'ERROR' : 'CONNECTED',
       database_version: 'PostgreSQL 17 (Supabase Cloud)',
-      free_disk_space_gb: 1.0,
+      free_disk_space_gb: 0,
       app_version: '1.0.0',
-      active_workers: 1,
-      whatsapp_status: 'EDGE_FUNCTION_READY',
+      active_workers: (routes || []).filter((r: any) => r.is_active).length,
+      whatsapp_status: activeWa ? 'CONNECTED' : needsAttn ? 'NEEDS_ATTENTION' : 'NOT_CONFIGURED',
       sms_status: 'DISABLED',
-      recent_error_logs: [],
-      active_sessions_count: 1,
+      edge_functions: [
+        'whatsapp-webhook',
+        'whatsapp-send',
+        'reminder-worker',
+        'ai-assistant',
+        'staff-admin',
+      ],
+      recent_error_logs: (events || []).map((ev: any) => ({
+        id: ev.id,
+        timestamp: ev.created_at,
+        action: `${ev.step_key} (${ev.status})`,
+        entity: 'PlatformRegistry',
+        details: ev.summary,
+        ip_address: 'Supabase Cloud',
+      })),
+      active_sessions_count: (sessions || []).length,
     };
   }
 

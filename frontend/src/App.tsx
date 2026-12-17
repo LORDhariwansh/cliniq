@@ -1,59 +1,167 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { StatusProvider } from './context/StatusContext';
+import { ToastProvider } from './components/ui/ToastNotification';
+import { LoadingSkeleton } from './components/ui/LoadingSkeleton';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { CliniqLogo } from './components/common/CliniqLogo';
 import { RealtimeSyncManager } from './components/common/RealtimeSyncManager';
+import { cliniqQueryClient } from './services/clinicApi';
 
-// Existing App Shell & Pages (Preserved for compatibility)
-import { AppShell } from './components/layout/AppShell';
-import { Login } from './pages/Login';
-import { ResetPasswordPage } from './pages/ResetPassword';
-import { OnboardingWizard } from './pages/OnboardingWizard';
-import { Dashboard } from './pages/Dashboard';
-import { ReceptionPage } from './pages/Reception';
-import { SettingsPage } from './pages/Settings';
-import { PatientsPage } from './pages/Patients';
-import { AppointmentsPage } from './pages/Appointments';
-import { ConsultationsPage } from './pages/Consultations';
-import { PhotographyPage } from './pages/Photography';
-import { PrescriptionsPage } from './pages/Prescriptions';
-import { BillingPage } from './pages/Billing';
-import { ProceduresPage } from './pages/Procedures';
-import { InventoryPage } from './pages/Inventory';
-import { MessagesPage } from './pages/Messages';
-import { ReportsPage } from './pages/Reports';
-import { DocumentsPage } from './pages/Documents';
-import { WhatsAppAIAssistantPage } from './pages/WhatsAppAIAssistant';
+// Auth & Onboarding (Lazy route chunks)
+const ReceptionLogin = lazy(() =>
+  import('./pages/reception/ReceptionLogin').then((m) => ({ default: m.ReceptionLogin })),
+);
+const DoctorLogin = lazy(() =>
+  import('./pages/doctor/DoctorLogin').then((m) => ({ default: m.DoctorLogin })),
+);
+const AdminLogin = lazy(() =>
+  import('./pages/admin/AdminLogin').then((m) => ({ default: m.AdminLogin })),
+);
+const ResetPasswordPage = lazy(() =>
+  import('./pages/ResetPassword').then((m) => ({ default: m.ResetPasswordPage })),
+);
+const OnboardingWizard = lazy(() =>
+  import('./pages/OnboardingWizard').then((m) => ({ default: m.OnboardingWizard })),
+);
 
-// Three Role-Specific Logins
-import { ReceptionLogin } from './pages/reception/ReceptionLogin';
-import { DoctorLogin } from './pages/doctor/DoctorLogin';
-import { AdminLogin } from './pages/admin/AdminLogin';
+// Role Shells (Lazy split by portal)
+const ReceptionShell = lazy(() =>
+  import('./components/layout/ReceptionShell').then((m) => ({ default: m.ReceptionShell })),
+);
+const DoctorShell = lazy(() =>
+  import('./components/layout/DoctorShell').then((m) => ({ default: m.DoctorShell })),
+);
+const AdminShell = lazy(() =>
+  import('./components/layout/AdminShell').then((m) => ({ default: m.AdminShell })),
+);
 
-// Three Role-Specific Shells
-import { ReceptionShell } from './components/layout/ReceptionShell';
-import { DoctorShell } from './components/layout/DoctorShell';
-import { AdminShell } from './components/layout/AdminShell';
+// Reception Portal Features
+const ReceptionDashboardPage = lazy(() =>
+  import('./features/reception/dashboard/ReceptionDashboardPage').then((m) => ({
+    default: m.ReceptionDashboardPage,
+  })),
+);
+const WaitingRoomPage = lazy(() =>
+  import('./features/reception/waiting-room/WaitingRoomPage').then((m) => ({
+    default: m.WaitingRoomPage,
+  })),
+);
+const AppointmentsWorkspacePage = lazy(() =>
+  import('./features/reception/appointments/AppointmentsWorkspacePage').then((m) => ({
+    default: m.AppointmentsWorkspacePage,
+  })),
+);
+const ReceptionPatientsPage = lazy(() =>
+  import('./features/reception/patients/ReceptionPatientsPage').then((m) => ({
+    default: m.ReceptionPatientsPage,
+  })),
+);
+const FollowUpsPage = lazy(() =>
+  import('./features/reception/follow-ups/FollowUpsPage').then((m) => ({
+    default: m.FollowUpsPage,
+  })),
+);
+const ReceptionBillingPage = lazy(() =>
+  import('./features/reception/billing/ReceptionBillingPage').then((m) => ({
+    default: m.ReceptionBillingPage,
+  })),
+);
+const DocumentsWorkspacePage = lazy(() =>
+  import('./features/reception/documents/DocumentsWorkspacePage').then((m) => ({
+    default: m.DocumentsWorkspacePage,
+  })),
+);
+const ReceptionSettingsPage = lazy(() =>
+  import('./features/reception/settings/ReceptionSettingsPage').then((m) => ({
+    default: m.ReceptionSettingsPage,
+  })),
+);
+const WhatsAppOperationsPage = lazy(() =>
+  import('./features/whatsapp/WhatsAppOperationsPage').then((m) => ({
+    default: m.WhatsAppOperationsPage,
+  })),
+);
 
-// Receptionist Specific Pages
-import { ReceptionDashboard } from './pages/reception/ReceptionDashboard';
-import { ReceptionBilling } from './pages/reception/ReceptionBilling';
-import { ReceptionFollowups } from './pages/reception/ReceptionFollowups';
-import { ReceptionWhatsApp } from './pages/reception/ReceptionWhatsApp';
+// Doctor Portal Features
+const DoctorDashboardPage = lazy(() =>
+  import('./features/doctor/dashboard/DoctorDashboardPage').then((m) => ({
+    default: m.DoctorDashboardPage,
+  })),
+);
+const DoctorQueuePage = lazy(() =>
+  import('./features/doctor/queue/DoctorQueuePage').then((m) => ({
+    default: m.DoctorQueuePage,
+  })),
+);
+const DoctorConsultation = lazy(() =>
+  import('./pages/doctor/DoctorConsultation').then((m) => ({
+    default: m.DoctorConsultation,
+  })),
+);
+const DoctorPatientsPage = lazy(() =>
+  import('./features/doctor/patients/DoctorPatientsPage').then((m) => ({
+    default: m.DoctorPatientsPage,
+  })),
+);
+const PrescriptionsPage = lazy(() =>
+  import('./pages/Prescriptions').then((m) => ({ default: m.PrescriptionsPage })),
+);
+const PhotographyPage = lazy(() =>
+  import('./pages/Photography').then((m) => ({ default: m.PhotographyPage })),
+);
+const ProceduresPage = lazy(() =>
+  import('./pages/Procedures').then((m) => ({ default: m.ProceduresPage })),
+);
+const DoctorInventoryPage = lazy(() =>
+  import('./features/doctor/inventory/DoctorInventoryPage').then((m) => ({
+    default: m.DoctorInventoryPage,
+  })),
+);
+const DoctorReportsPage = lazy(() =>
+  import('./features/doctor/reports/DoctorReportsPage').then((m) => ({
+    default: m.DoctorReportsPage,
+  })),
+);
+const DoctorSettingsPage = lazy(() =>
+  import('./features/doctor/settings/DoctorSettingsPage').then((m) => ({
+    default: m.DoctorSettingsPage,
+  })),
+);
 
-// Doctor Specific Pages
-import { DoctorHome } from './pages/doctor/DoctorHome';
-import { DoctorConsultation } from './pages/doctor/DoctorConsultation';
-
-// Vendor Super Admin Pages
-import { AdminOverviewPage } from './pages/admin/AdminOverview';
-import { AdminClinicsPage } from './pages/admin/AdminClinics';
-import { AdminMonitoringPage } from './pages/admin/AdminMonitoring';
-import { AdminTicketsPage } from './pages/admin/AdminTickets';
-import { AdminSupportPage } from './pages/admin/AdminSupport';
-import { AdminUsersPage } from './pages/admin/AdminUsers';
+// Platform Admin Features
+const PlatformOverviewPage = lazy(() =>
+  import('./features/admin/dashboard/PlatformOverviewPage').then((m) => ({
+    default: m.PlatformOverviewPage,
+  })),
+);
+const ClinicManagementPage = lazy(() =>
+  import('./features/admin/clinics/ClinicManagementPage').then((m) => ({
+    default: m.ClinicManagementPage,
+  })),
+);
+const PlatformIntegrationsPage = lazy(() =>
+  import('./features/admin/integrations/PlatformIntegrationsPage').then((m) => ({
+    default: m.PlatformIntegrationsPage,
+  })),
+);
+const PlatformMonitoringPage = lazy(() =>
+  import('./features/admin/monitoring/PlatformMonitoringPage').then((m) => ({
+    default: m.PlatformMonitoringPage,
+  })),
+);
+const PlatformSupportPage = lazy(() =>
+  import('./features/admin/support/PlatformSupportPage').then((m) => ({
+    default: m.PlatformSupportPage,
+  })),
+);
+const PlatformSettingsPage = lazy(() =>
+  import('./features/admin/settings/PlatformSettingsPage').then((m) => ({
+    default: m.PlatformSettingsPage,
+  })),
+);
 
 // Role Protected Route Guards
 const ReceptionGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -80,12 +188,18 @@ const VendorGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 };
 
 const LoadingScreen: React.FC<{ message: string }> = ({ message }) => (
-  <div className="h-screen w-screen flex items-center justify-center bg-[#F7F8FC] text-slate-700">
+  <div className="h-screen w-screen flex items-center justify-center bg-slate-50 text-slate-700">
     <div className="flex flex-col items-center gap-3">
       <CliniqLogo size="lg" />
-      <div className="w-7 h-7 border-2 border-[#0F9D91] border-t-transparent rounded-full animate-spin mt-1" />
+      <div className="w-7 h-7 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mt-1" />
       <p className="text-xs font-semibold text-slate-600">{message}</p>
     </div>
+  </div>
+);
+
+const RouteFallback: React.FC = () => (
+  <div className="p-6 max-w-7xl mx-auto">
+    <LoadingSkeleton variant="page" />
   </div>
 );
 
@@ -103,118 +217,123 @@ const RootDispatcher: React.FC = () => {
 export const App: React.FC = () => {
   return (
     <ErrorBoundary>
-      <BrowserRouter>
-        <StatusProvider>
-          <AuthProvider>
-            <RealtimeSyncManager />
-            <Routes>
-            {/* Root Intelligent Redirection */}
-            <Route path="/" element={<RootDispatcher />} />
+      <QueryClientProvider client={cliniqQueryClient}>
+        <BrowserRouter>
+          <StatusProvider>
+            <ToastProvider>
+              <AuthProvider>
+                <RealtimeSyncManager />
+                <Suspense fallback={<RouteFallback />}>
+                  <Routes>
+                    {/* Root Intelligent Redirection */}
+                    <Route path="/" element={<RootDispatcher />} />
 
-            {/* 1. SEPARATE ROLE LOGINS & ACCOUNT RECOVERY */}
-            <Route path="/reception/login" element={<ReceptionLogin />} />
-            <Route path="/doctor/login" element={<DoctorLogin />} />
-            <Route path="/admin/login" element={<AdminLogin />} />
-            <Route path="/reset-password" element={<ResetPasswordPage />} />
-        <Route path="/onboarding" element={<OnboardingWizard />} />
-            <Route path="/login" element={<Navigate to="/reception/login" replace />} />
+                    {/* 1. SEPARATE ROLE LOGINS & ACCOUNT RECOVERY */}
+                    <Route path="/reception/login" element={<ReceptionLogin />} />
+                    <Route path="/doctor/login" element={<DoctorLogin />} />
+                    <Route path="/admin/login" element={<AdminLogin />} />
+                    <Route path="/reset-password" element={<ResetPasswordPage />} />
+                    <Route path="/onboarding" element={<OnboardingWizard />} />
+                    <Route path="/login" element={<Navigate to="/reception/login" replace />} />
 
-            {/* 2. RECEPTIONIST DASHBOARD ROUTE TREE (/reception/*) */}
-            <Route
-              path="/reception"
-              element={
-                <ReceptionGuard>
-                  <ReceptionShell />
-                </ReceptionGuard>
-              }
-            >
-              <Route index element={<Navigate to="/reception/dashboard" replace />} />
-              <Route path="dashboard" element={<ReceptionDashboard />} />
-              <Route path="queue" element={<ReceptionDashboard />} />
-              <Route path="register" element={<ReceptionDashboard />} />
-              <Route path="appointments" element={<AppointmentsPage />} />
-              <Route path="patients" element={<PatientsPage />} />
-              <Route path="billing" element={<ReceptionBilling />} />
-              <Route path="documents" element={<DocumentsPage />} />
-              <Route path="prescriptions" element={<PrescriptionsPage />} />
-              <Route path="followups" element={<ReceptionFollowups />} />
-              <Route path="whatsapp" element={<ReceptionWhatsApp />} />
-              <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
-            </Route>
+                    {/* 2. RECEPTIONIST DASHBOARD ROUTE TREE (/reception/*) */}
+                    <Route
+                      path="/reception"
+                      element={
+                        <ReceptionGuard>
+                          <ReceptionShell />
+                        </ReceptionGuard>
+                      }
+                    >
+                      <Route index element={<Navigate to="/reception/dashboard" replace />} />
+                      <Route path="dashboard" element={<ReceptionDashboardPage />} />
+                      <Route path="waiting-room" element={<WaitingRoomPage />} />
+                      <Route path="queue" element={<Navigate to="/reception/waiting-room" replace />} />
+                      <Route path="register" element={<Navigate to="/reception/patients?action=new" replace />} />
+                      <Route path="appointments" element={<AppointmentsWorkspacePage />} />
+                      <Route path="patients" element={<ReceptionPatientsPage />} />
+                      <Route path="billing" element={<ReceptionBillingPage />} />
+                      <Route path="documents" element={<DocumentsWorkspacePage />} />
+                      <Route path="prescriptions" element={<Navigate to="/reception/documents" replace />} />
+                      <Route path="follow-ups" element={<FollowUpsPage />} />
+                      <Route path="followups" element={<Navigate to="/reception/follow-ups" replace />} />
+                      <Route path="whatsapp" element={<WhatsAppOperationsPage />} />
+                      <Route path="whatsapp-ai" element={<Navigate to="/reception/whatsapp" replace />} />
+                      <Route path="settings" element={<ReceptionSettingsPage />} />
+                    </Route>
 
-            {/* 3. DOCTOR DASHBOARD ROUTE TREE (/doctor/*) */}
-            <Route
-              path="/doctor"
-              element={
-                <DoctorGuard>
-                  <DoctorShell />
-                </DoctorGuard>
-              }
-            >
-              <Route index element={<Navigate to="/doctor/dashboard" replace />} />
-              <Route path="dashboard" element={<DoctorHome />} />
-              <Route path="queue" element={<DoctorHome />} />
-              <Route path="consultation" element={<DoctorConsultation />} />
-              <Route path="prescriptions" element={<PrescriptionsPage />} />
-              <Route path="photography" element={<PhotographyPage />} />
-              <Route path="procedures" element={<ProceduresPage />} />
-              <Route path="patients" element={<PatientsPage />} />
-              <Route path="documents" element={<DocumentsPage />} />
-              <Route path="reports" element={<ReportsPage />} />
-              <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
-              <Route path="settings" element={<SettingsPage />} />
-            </Route>
+                    {/* 3. DOCTOR DASHBOARD ROUTE TREE (/doctor/*) */}
+                    <Route
+                      path="/doctor"
+                      element={
+                        <DoctorGuard>
+                          <DoctorShell />
+                        </DoctorGuard>
+                      }
+                    >
+                      <Route index element={<Navigate to="/doctor/dashboard" replace />} />
+                      <Route path="dashboard" element={<DoctorDashboardPage />} />
+                      <Route path="queue" element={<DoctorQueuePage />} />
+                      <Route path="consultations" element={<DoctorConsultation />} />
+                      <Route path="consultation" element={<DoctorConsultation />} />
+                      <Route path="prescriptions" element={<PrescriptionsPage />} />
+                      <Route path="photography" element={<PhotographyPage />} />
+                      <Route path="procedures" element={<ProceduresPage />} />
+                      <Route path="patients" element={<DoctorPatientsPage />} />
+                      <Route path="documents" element={<DocumentsWorkspacePage />} />
+                      <Route path="inventory" element={<DoctorInventoryPage />} />
+                      <Route path="reports" element={<DoctorReportsPage />} />
+                      <Route path="whatsapp-ai" element={<Navigate to="/doctor/dashboard" replace />} />
+                      <Route path="settings" element={<DoctorSettingsPage />} />
+                    </Route>
 
-            {/* 4. VENDOR SUPER ADMIN ROUTE TREE (/admin/*) */}
-            <Route
-              path="/admin"
-              element={
-                <VendorGuard>
-                  <AdminShell />
-                </VendorGuard>
-              }
-            >
-              <Route index element={<Navigate to="/admin/overview" replace />} />
-              <Route path="overview" element={<AdminOverviewPage />} />
-              <Route path="clinics" element={<AdminClinicsPage />} />
-              <Route path="monitoring" element={<AdminMonitoringPage />} />
-              <Route path="tickets" element={<AdminTicketsPage />} />
-              <Route path="support" element={<AdminSupportPage />} />
-              <Route path="users" element={<AdminUsersPage />} />
-            </Route>
+                    {/* 4. VENDOR SUPER ADMIN ROUTE TREE (/admin/*) */}
+                    <Route
+                      path="/admin"
+                      element={
+                        <VendorGuard>
+                          <AdminShell />
+                        </VendorGuard>
+                      }
+                    >
+                      <Route index element={<Navigate to="/admin/overview" replace />} />
+                      <Route path="overview" element={<PlatformOverviewPage />} />
+                      <Route path="clinics" element={<ClinicManagementPage />} />
+                      <Route path="integrations" element={<PlatformIntegrationsPage />} />
+                      <Route path="monitoring" element={<PlatformMonitoringPage />} />
+                      <Route path="support" element={<PlatformSupportPage />} />
+                      <Route path="tickets" element={<Navigate to="/admin/support" replace />} />
+                      <Route path="settings" element={<PlatformSettingsPage />} />
+                      <Route path="users" element={<Navigate to="/admin/settings" replace />} />
+                    </Route>
 
-            {/* 5. LEGACY BACKWARD COMPATIBLE CLINIC ROUTES */}
-            <Route
-              path="/legacy"
-              element={
-                <ReceptionGuard>
-                  <AppShell />
-                </ReceptionGuard>
-              }
-            >
-              <Route path="dashboard" element={<Dashboard />} />
-              <Route path="reception" element={<ReceptionPage />} />
-              <Route path="patients" element={<PatientsPage />} />
-              <Route path="appointments" element={<AppointmentsPage />} />
-              <Route path="consultations" element={<DoctorGuard><ConsultationsPage /></DoctorGuard>} />
-              <Route path="photography" element={<DoctorGuard><PhotographyPage /></DoctorGuard>} />
-              <Route path="prescriptions" element={<DoctorGuard><PrescriptionsPage /></DoctorGuard>} />
-              <Route path="procedures" element={<DoctorGuard><ProceduresPage /></DoctorGuard>} />
-              <Route path="billing" element={<BillingPage />} />
-              <Route path="pharmacy" element={<InventoryPage />} />
-              <Route path="messages" element={<MessagesPage />} />
-              <Route path="whatsapp-ai" element={<WhatsAppAIAssistantPage />} />
-              <Route path="reports" element={<DoctorGuard><ReportsPage /></DoctorGuard>} />
-              <Route path="documents" element={<DocumentsPage />} />
-              <Route path="settings" element={<DoctorGuard><SettingsPage /></DoctorGuard>} />
-            </Route>
+                    {/* 5. LEGACY BOOKMARK REDIRECTS (ZERO DEAD CODE BUNDLED) */}
+                    <Route path="/legacy/dashboard" element={<Navigate to="/reception/dashboard" replace />} />
+                    <Route path="/legacy/reception" element={<Navigate to="/reception/waiting-room" replace />} />
+                    <Route path="/legacy/patients" element={<Navigate to="/reception/patients" replace />} />
+                    <Route path="/legacy/appointments" element={<Navigate to="/reception/appointments" replace />} />
+                    <Route path="/legacy/consultations" element={<Navigate to="/doctor/consultations" replace />} />
+                    <Route path="/legacy/photography" element={<Navigate to="/doctor/photography" replace />} />
+                    <Route path="/legacy/prescriptions" element={<Navigate to="/doctor/prescriptions" replace />} />
+                    <Route path="/legacy/procedures" element={<Navigate to="/doctor/procedures" replace />} />
+                    <Route path="/legacy/billing" element={<Navigate to="/reception/billing" replace />} />
+                    <Route path="/legacy/pharmacy" element={<Navigate to="/doctor/inventory" replace />} />
+                    <Route path="/legacy/messages" element={<Navigate to="/reception/whatsapp" replace />} />
+                    <Route path="/legacy/whatsapp-ai" element={<Navigate to="/reception/whatsapp" replace />} />
+                    <Route path="/legacy/reports" element={<Navigate to="/doctor/reports" replace />} />
+                    <Route path="/legacy/documents" element={<Navigate to="/reception/documents" replace />} />
+                    <Route path="/legacy/settings" element={<Navigate to="/reception/settings" replace />} />
+                    <Route path="/legacy/*" element={<Navigate to="/" replace />} />
 
-            {/* Catch-All */}
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </AuthProvider>
-      </StatusProvider>
-    </BrowserRouter>
-  </ErrorBoundary>
+                    {/* Catch-All */}
+                    <Route path="*" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </Suspense>
+              </AuthProvider>
+            </ToastProvider>
+          </StatusProvider>
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ErrorBoundary>
   );
 };
