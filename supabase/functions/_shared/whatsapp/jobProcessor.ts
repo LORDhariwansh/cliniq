@@ -45,7 +45,21 @@ export async function processSingleAiJob(
   const clinicId = String(job.clinic_id);
 
   try {
-    const [{ data: conv }, { data: contact }, { data: config }, { data: inboundMsg }, vaultSecrets] =
+    // Wait briefly if an earlier job on this same conversation is still finishing so state stays ordered
+    for (let waitAttempt = 0; waitAttempt < 8; waitAttempt++) {
+      const { count: earlierActive } = await svc
+        .from("whatsapp_ai_jobs")
+        .select("id", { count: "exact", head: true })
+        .eq("clinic_id", clinicId)
+        .eq("conversation_id", job.conversation_id)
+        .in("status", ["PENDING", "PROCESSING"])
+        .lt("created_at", job.created_at)
+        .neq("id", jobId);
+      if (!earlierActive || earlierActive === 0) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    const [{ data: conv, error: convLoadErr }, { data: contact }, { data: config }, { data: inboundMsg }, vaultSecrets] =
       await Promise.all([
         svc
           .from("whatsapp_conversations")
@@ -69,7 +83,7 @@ export async function processSingleAiJob(
         job.inbound_message_id
           ? svc
               .from("whatsapp_messages")
-              .select("id, structured_payload")
+              .select("id, whatsapp_message_id, structured_payload")
               .eq("clinic_id", clinicId)
               .eq("id", job.inbound_message_id)
               .maybeSingle()
@@ -77,12 +91,12 @@ export async function processSingleAiJob(
         getClinicVaultSecrets(svc, clinicId),
       ]);
 
-    if (!conv || !contact) {
+    if (convLoadErr || !conv || !contact) {
       await svc
         .from("whatsapp_ai_jobs")
         .update({
           status: "FAILED",
-          error_message: "Conversation or contact missing",
+          error_message: convLoadErr?.message || "Conversation or contact missing",
           completed_at: new Date().toISOString(),
         })
         .eq("id", jobId);
@@ -107,7 +121,6 @@ export async function processSingleAiJob(
         : null;
 
     if (!conv.ai_enabled || aiConfig.ai_enabled === false) {
-      // Allow explicit OPT_OUT / OPT_IN commands even if staff had paused AI
       const cleanUpper = String(job.inbound_text || "").trim().toUpperCase();
       if (!["STOP", "UNSUBSCRIBE", "OPTOUT", "START", "RESUME"].includes(cleanUpper)) {
         await svc
@@ -131,39 +144,57 @@ export async function processSingleAiJob(
       aiConfig.whatsapp_phone_number_id || Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "",
     ).trim();
 
+    const inboundMsgIdentifier =
+      String((inboundMsg as any)?.whatsapp_message_id || job.inbound_message_id || "");
+
     const outcome = await runConversationTurn({
       svc,
       clinicId,
       conversation: conv as any,
       contact: contact as any,
       inboundText: String(job.inbound_text || ""),
+      inboundMessageId: inboundMsgIdentifier || null,
       buttonId,
       aiConfig: aiConfig as any,
       geminiApiKey: activeGeminiKey,
     });
 
+    if (outcome.duplicate) {
+      await svc
+        .from("whatsapp_ai_jobs")
+        .update({
+          status: "SKIPPED_DUPLICATE",
+          completed_at: new Date().toISOString(),
+        })
+        .eq("id", jobId);
+      return { ok: true, status: "SKIPPED_DUPLICATE" };
+    }
+
+    // Write ONLY real columns on whatsapp_conversations; store preferred_language cleanly on whatsapp_contacts
     const convUpdates: Record<string, any> = {
       conversation_state: outcome.nextStateContext,
       current_intent: outcome.intent,
-      preferred_language: outcome.nextStateContext.language === "Hindi" ? "hi" : "en",
+      last_interaction_id: inboundMsgIdentifier || conv.last_interaction_id || null,
       last_message_preview: outcome.reply.slice(0, 200),
       last_message_at: new Date().toISOString(),
     };
 
+    const contactUpdates: Record<string, any> = {
+      preferred_language: outcome.nextStateContext.language === "Hindi" ? "hi" : "en",
+      last_inbound_at: new Date().toISOString(),
+    };
+    if (outcome.nextStateContext.patient_id && !contact.patient_id) {
+      contactUpdates.patient_id = outcome.nextStateContext.patient_id;
+    }
+
     if (outcome.intent === "OPT_OUT") {
       convUpdates.ai_enabled = false;
       convUpdates.status = "RESOLVED";
-      await svc
-        .from("whatsapp_contacts")
-        .update({ consent_status: "OPTED_OUT" })
-        .eq("id", contact.id);
+      contactUpdates.consent_status = "OPTED_OUT";
     } else if (outcome.intent === "OPT_IN") {
       convUpdates.ai_enabled = true;
       convUpdates.status = "OPEN";
-      await svc
-        .from("whatsapp_contacts")
-        .update({ consent_status: "OPTED_IN" })
-        .eq("id", contact.id);
+      contactUpdates.consent_status = "OPTED_IN";
     } else if (outcome.handover) {
       convUpdates.status = "HUMAN_REQUIRED";
       convUpdates.ai_enabled = false;
@@ -172,10 +203,17 @@ export async function processSingleAiJob(
       convUpdates.status = "ACTIVE";
     }
 
-    await svc
-      .from("whatsapp_conversations")
-      .update(convUpdates)
-      .eq("id", conv.id);
+    const [{ error: convSaveErr }, { error: contactSaveErr }] = await Promise.all([
+      svc.from("whatsapp_conversations").update(convUpdates).eq("id", conv.id),
+      svc.from("whatsapp_contacts").update(contactUpdates).eq("id", contact.id),
+    ]);
+
+    if (convSaveErr) {
+      console.error("[wa-ai-worker] CRITICAL conversation_state save error:", convSaveErr.message);
+    }
+    if (contactSaveErr) {
+      console.error("[wa-ai-worker] contact update error:", contactSaveErr.message);
+    }
 
     let sendRes: { ok: boolean; wamid?: string; error?: string } = {
       ok: false,

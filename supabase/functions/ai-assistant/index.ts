@@ -129,20 +129,23 @@ serve(async (req: Request) => {
       .maybeSingle();
 
     if (!conv) {
-      const { data: createdConv } = await svc
+      const { data: createdConv, error: createConvErr } = await svc
         .from("whatsapp_conversations")
         .insert({
           clinic_id: auth.clinicId,
           contact_id: contact.id,
           status: "OPEN",
           ai_enabled: true,
-          conversation_state: { state: "NEW" },
+          conversation_state: { state: "IDLE", whatsapp_contact_id: contact.id },
           unread_count: 1,
           last_message_preview: simText.slice(0, 200),
           last_message_at: new Date().toISOString(),
         })
         .select("*")
         .single();
+      if (createConvErr) {
+        return jsonResponse({ error: createConvErr.message }, 500, req);
+      }
       conv = createdConv;
     }
 
@@ -150,7 +153,7 @@ serve(async (req: Request) => {
       return jsonResponse({ error: "Failed to initialize simulator conversation" }, 500, req);
     }
 
-    await svc.from("whatsapp_messages").insert({
+    const { data: simMsgRow } = await svc.from("whatsapp_messages").insert({
       clinic_id: auth.clinicId,
       conversation_id: conv.id,
       direction: "INBOUND",
@@ -159,7 +162,7 @@ serve(async (req: Request) => {
       message_content: simText.slice(0, 2000),
       structured_payload: { simulated: true, ...(buttonId ? { button_id: buttonId } : {}) },
       delivery_status: "SIMULATED",
-    });
+    }).select("id").single();
 
     const [{ data: cfg }, vaultSecrets] = await Promise.all([
       svc
@@ -172,6 +175,34 @@ serve(async (req: Request) => {
       getClinicVaultSecrets(svc, auth.clinicId),
     ]);
 
+    const cleanUpper = simText.trim().toUpperCase();
+    const isComplianceToggle = ["STOP", "UNSUBSCRIBE", "OPTOUT", "START", "RESUME", "OPTIN"].includes(cleanUpper);
+    if ((!conv.ai_enabled || cfg?.ai_enabled === false) && !isComplianceToggle) {
+      await svc
+        .from("whatsapp_conversations")
+        .update({
+          unread_count: Number(conv.unread_count ?? 0) + 1,
+          last_message_preview: simText.slice(0, 200),
+          last_message_at: new Date().toISOString(),
+        })
+        .eq("id", conv.id);
+
+      return jsonResponse(
+        {
+          ok: true,
+          paused: true,
+          conversation_id: conv.id,
+          intent: conv.current_intent || "HUMAN_HANDOFF",
+          state: conv.conversation_state?.state || "HUMAN_HANDOFF",
+          reply: "[AI Paused — Receptionist Takeover Active] Inbound patient message logged without sending a competing AI reply.",
+          handover: true,
+          ai_latency_ms: 0,
+        },
+        200,
+        req,
+      );
+    }
+
     const geminiKey = String(vaultSecrets.gemini_api_key || Deno.env.get("GEMINI_API_KEY") || "").trim();
     const outcome = await runConversationTurn({
       svc,
@@ -179,23 +210,38 @@ serve(async (req: Request) => {
       conversation: conv as any,
       contact: contact as any,
       inboundText: simText,
+      inboundMessageId: simMsgRow?.id ? String(simMsgRow.id) : null,
       buttonId,
       aiConfig: (cfg || {}) as any,
       geminiApiKey: geminiKey,
     });
 
-    await svc
-      .from("whatsapp_conversations")
-      .update({
-        conversation_state: outcome.nextStateContext,
-        current_intent: outcome.intent,
-        status: outcome.handover ? "HUMAN_REQUIRED" : outcome.intent === "OPT_OUT" ? "RESOLVED" : "ACTIVE",
-        ai_enabled: outcome.handover || outcome.intent === "OPT_OUT" ? false : true,
-        handover_reason: outcome.handover ? outcome.intent : null,
-        last_message_preview: outcome.reply.slice(0, 200),
-        last_message_at: new Date().toISOString(),
-      })
-      .eq("id", conv.id);
+    const [{ error: convUpdateErr }] = await Promise.all([
+      svc
+        .from("whatsapp_conversations")
+        .update({
+          conversation_state: outcome.nextStateContext,
+          current_intent: outcome.intent,
+          last_interaction_id: simMsgRow?.id ? String(simMsgRow.id) : conv.last_interaction_id || null,
+          status: outcome.handover ? "HUMAN_REQUIRED" : outcome.intent === "OPT_OUT" ? "RESOLVED" : "ACTIVE",
+          ai_enabled: outcome.handover || outcome.intent === "OPT_OUT" ? false : true,
+          handover_reason: outcome.handover ? outcome.intent : null,
+          last_message_preview: outcome.reply.slice(0, 200),
+          last_message_at: new Date().toISOString(),
+        })
+        .eq("id", conv.id),
+      svc
+        .from("whatsapp_contacts")
+        .update({
+          preferred_language: outcome.nextStateContext.language === "Hindi" ? "hi" : "en",
+          ...(outcome.nextStateContext.patient_id ? { patient_id: outcome.nextStateContext.patient_id } : {}),
+        })
+        .eq("id", contact.id),
+    ]);
+
+    if (convUpdateErr) {
+      console.error("[ai-assistant simulate] state save error:", convUpdateErr.message);
+    }
 
     await svc.from("whatsapp_messages").insert({
       clinic_id: auth.clinicId,

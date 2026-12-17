@@ -10,6 +10,8 @@ export interface BookingBehaviorConfig {
   confirm_before_booking?: boolean;
   offer_slot_buttons?: boolean;
   allow_walkin_fallback?: boolean;
+  collect_age?: boolean;
+  collect_visit_reason?: boolean;
   max_slots_per_message?: number;
 }
 
@@ -48,9 +50,23 @@ export interface OverviewData {
   unread_conversations: number;
   new_enquiries: number;
   appointments_booked_via_whatsapp: number;
+  pending_appointment_requests?: number;
   appointments_cancelled_via_whatsapp: number;
   ai_resolved_conversations: number;
   human_assistance_required: number;
+  ai_responses?: number;
+  failed_messages?: number;
+}
+
+export interface DoctorSummaryItem {
+  id: string;
+  full_name: string;
+  qualification: string;
+  specialization: string;
+  department: string;
+  consultation_fee: number;
+  appointment_duration: number;
+  is_active: boolean;
 }
 
 export interface ConversationItem {
@@ -127,10 +143,14 @@ export interface ClinicSettingsData {
   clinic_name: string;
   phone: string | null;
   address: string | null;
+  working_hours?: Record<string, { start?: string; end?: string } | string> | string | null;
   google_maps_url?: string | null;
   parking_info?: string | null;
   lab_test_info?: string | null;
   home_consultation_available?: boolean;
+  walkin_accepted?: boolean;
+  what_to_bring?: string | null;
+  cancellation_policy_text?: string | null;
   emergency_contact?: string | null;
   emergency_instructions?: string | null;
   payment_methods_text?: string | null;

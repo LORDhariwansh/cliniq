@@ -26,6 +26,7 @@ import {
   AIConfigData,
   ClinicSettingsData,
   ConversationItem,
+  DoctorSummaryItem,
   FAQItem,
   MessageItem,
   MetaDiagnosticResponse,
@@ -75,6 +76,7 @@ export const WhatsAppOperationsPage: React.FC = () => {
 
   const [config, setConfig] = useState<AIConfigData | null>(null);
   const [clinicSettings, setClinicSettings] = useState<ClinicSettingsData | null>(null);
+  const [doctors, setDoctors] = useState<DoctorSummaryItem[]>([]);
   const [faqs, setFaqs] = useState<FAQItem[]>([]);
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [notificationJobs, setNotificationJobs] = useState<NotificationJobItem[]>([]);
@@ -125,7 +127,7 @@ export const WhatsAppOperationsPage: React.FC = () => {
     setIsLoading(true);
     setLoadError(null);
     try {
-      const [ov, convs, cfg, fqs, tmpls, settings, waAppts, waAnalytics, jobs] =
+      const [ov, convs, cfg, fqs, tmpls, settings, waAppts, waAnalytics, jobs, docs] =
         await Promise.all([
           apiRequest<OverviewData>('/whatsapp-ai/overview').catch(() => null),
           apiRequest<ConversationItem[]>('/whatsapp-ai/conversations').catch(() => []),
@@ -136,6 +138,7 @@ export const WhatsAppOperationsPage: React.FC = () => {
           apiRequest<WhatsAppAppointmentsData>('/whatsapp-ai/appointments').catch(() => null),
           apiRequest<WhatsAppAnalyticsData>('/whatsapp-ai/analytics').catch(() => null),
           apiRequest<NotificationJobItem[]>('/notifications/jobs?limit=30').catch(() => []),
+          apiRequest<DoctorSummaryItem[]>('/clinic/doctors').catch(() => []),
         ]);
 
       setOverview(ov);
@@ -145,6 +148,7 @@ export const WhatsAppOperationsPage: React.FC = () => {
       setFaqs(Array.isArray(fqs) ? fqs : []);
       setTemplates(Array.isArray(tmpls) ? tmpls : []);
       setClinicSettings(settings);
+      setDoctors(Array.isArray(docs) ? docs : []);
       setAppointmentsData(waAppts);
       setAnalytics(waAnalytics);
       setNotificationJobs(Array.isArray(jobs) ? jobs : []);
@@ -320,6 +324,34 @@ export const WhatsAppOperationsPage: React.FC = () => {
     }
   };
 
+  const handleToggleGlobalAi = async () => {
+    if (!config) return;
+    const nextAi = !config.ai_enabled;
+    try {
+      const updated = await apiRequest<AIConfigData>('/whatsapp-ai/config', {
+        method: 'PUT',
+        body: JSON.stringify({ ai_enabled: nextAi }),
+      });
+      setConfig(updated);
+      notify(nextAi ? 'AI Receptionist enabled.' : 'AI Receptionist paused clinic-wide.', 'success');
+    } catch (err: any) {
+      notify(err?.message || 'Unable to update AI state', 'error');
+    }
+  };
+
+  const handleToggleDoctorActive = async (doc: DoctorSummaryItem) => {
+    try {
+      await apiRequest(`/clinic/doctors/${doc.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ is_active: !doc.is_active }),
+      });
+      await loadAll();
+      notify(`${doc.full_name} marked ${!doc.is_active ? 'Available' : 'Unavailable'} for bookings.`, 'success');
+    } catch (err: any) {
+      notify(err?.message || 'Unable to update doctor availability', 'error');
+    }
+  };
+
   const handleSaveFaq = async (payload: {
     id?: string;
     question: string;
@@ -460,44 +492,91 @@ export const WhatsAppOperationsPage: React.FC = () => {
           />
         }
         secondaryActions={
-          <Button
-            variant="outline"
-            size="sm"
-            leftIcon={<RefreshCw className="w-4 h-4" />}
-            onClick={loadAll}
-          >
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            {config && (
+              <Button
+                variant={config.ai_enabled ? 'outline' : 'primary'}
+                size="sm"
+                leftIcon={<Bot className="w-4 h-4" />}
+                onClick={handleToggleGlobalAi}
+              >
+                {config.ai_enabled ? 'Pause AI Receptionist' : 'Enable AI Receptionist'}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<RefreshCw className="w-4 h-4" />}
+              onClick={loadAll}
+            >
+              Refresh
+            </Button>
+          </div>
         }
       />
 
-      {/* Quick Operations Summary Strip */}
+      {/* Quick Operations Summary Strip (Module 10 Metrics) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <StatCard
-          label="Active Conversations"
+          label="Total Conversations"
           value={overview?.total_conversations ?? 0}
           tone="blue"
+          subtitle={`${overview?.new_enquiries ?? 0} new / active enquiries`}
           onClick={() => handleTabChange('inbox')}
         />
         <StatCard
-          label="Needs Human Handover"
-          value={overview?.human_assistance_required ?? 0}
+          label="WA Bookings Created"
+          value={overview?.appointments_booked_via_whatsapp ?? 0}
+          tone="green"
+          subtitle={`${overview?.pending_appointment_requests ?? appointmentsData?.requests?.length ?? 0} pending requests`}
+          onClick={() => handleTabChange('appointments')}
+        />
+        <StatCard
+          label="Cancelled Bookings"
+          value={overview?.appointments_cancelled_via_whatsapp ?? 0}
+          tone="slate"
+          subtitle="Verified self-service cancellations"
+          onClick={() => handleTabChange('appointments')}
+        />
+        <StatCard
+          label="AI Responses"
+          value={overview?.ai_responses ?? analytics?.ai_responses ?? 0}
+          tone="teal"
+          subtitle={`p95 ${analytics?.p95_response_latency_ms ?? 0} ms response`}
+          onClick={() => handleTabChange('analytics')}
+        />
+        <StatCard
+          label="Human Handovers"
+          value={overview?.human_assistance_required ?? analytics?.human_handoffs ?? 0}
           tone="amber"
+          subtitle="Waiting for receptionist"
           onClick={() => {
             setInboxFilter('HUMAN_REQUIRED');
             handleTabChange('inbox');
           }}
         />
         <StatCard
-          label="WA Bookings Created"
-          value={overview?.appointments_booked_via_whatsapp ?? 0}
-          tone="green"
-          onClick={() => handleTabChange('appointments')}
+          label="Failed Messages"
+          value={overview?.failed_messages ?? analytics?.failed_messages ?? 0}
+          tone="red"
+          subtitle={`${analytics?.jobs_pending ?? 0} AI jobs pending`}
+          onClick={() => handleTabChange('analytics')}
         />
         <StatCard
-          label="p95 AI Latency"
-          value={`${analytics?.p95_response_latency_ms ?? 0} ms`}
-          tone="teal"
+          label="Unread Threads"
+          value={overview?.unread_conversations ?? 0}
+          tone="amber"
+          subtitle="Unseen patient replies"
+          onClick={() => {
+            setInboxFilter('UNREAD');
+            handleTabChange('inbox');
+          }}
+        />
+        <StatCard
+          label="p95 Webhook ACK"
+          value={`${analytics?.p95_ack_latency_ms ?? 0} ms`}
+          tone="blue"
+          subtitle={`${analytics?.jobs_completed ?? 0} completed AI jobs`}
           onClick={() => handleTabChange('analytics')}
         />
       </div>
@@ -553,6 +632,8 @@ export const WhatsAppOperationsPage: React.FC = () => {
           clinicSettings={clinicSettings}
           onClinicSettingsChange={setClinicSettings}
           onSaveClinicFacts={handleSaveClinicFacts}
+          doctors={doctors}
+          onToggleDoctorActive={handleToggleDoctorActive}
           faqs={faqs}
           onSaveFaq={handleSaveFaq}
           onToggleFaq={handleToggleFaq}

@@ -217,6 +217,17 @@ export const WhatsAppIntegrationTab: React.FC<WhatsAppIntegrationTabProps> = ({
             </div>
           </FormField>
         </div>
+
+        <div className="pt-2 border-t border-blue-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
+          <span>
+            <strong>Meta Coexistence Sync Enabled:</strong> Subscribed webhook fields:{' '}
+            <code className="px-1.5 py-0.5 rounded bg-white border border-blue-200 font-mono">messages</code>,{' '}
+            <code className="px-1.5 py-0.5 rounded bg-white border border-blue-200 font-mono">smb_message_echoes</code>,{' '}
+            <code className="px-1.5 py-0.5 rounded bg-white border border-blue-200 font-mono">smb_app_state_sync</code>,{' '}
+            <code className="px-1.5 py-0.5 rounded bg-white border border-blue-200 font-mono">history</code>
+          </span>
+          <span className="font-semibold text-blue-800">Mobile app replies auto-pause AI</span>
+        </div>
       </div>
 
       {/* Meta Credentials Form */}

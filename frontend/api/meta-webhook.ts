@@ -112,7 +112,8 @@ export async function POST(request: Request): Promise<Response> {
     const fwdHeaders: Record<string, string> = { "Content-Type": "application/json" };
     if (routerSecret) {
       fwdHeaders["x-cliniq-router-secret"] = routerSecret;
-    } else if (sig) {
+    }
+    if (sig) {
       fwdHeaders["x-hub-signature-256"] = sig;
     }
 

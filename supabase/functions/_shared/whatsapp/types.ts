@@ -1,12 +1,18 @@
+export type SupabaseClientLike = {
+  from: (table: string) => any;
+  rpc: (fn: string, args?: Record<string, unknown>) => any;
+};
+
 export type ConversationStateName =
-  | "NEW"
+  | "IDLE"
   | "GREETING"
-  | "COLLECTING_PATIENT_DETAILS"
+  | "APPOINTMENT_INTENT"
   | "SELECTING_DOCTOR"
-  | "FETCHING_AVAILABILITY"
+  | "SELECTING_DATE"
   | "SELECTING_SLOT"
+  | "COLLECTING_PATIENT_DETAILS"
   | "AWAITING_CONFIRMATION"
-  | "BOOKING"
+  | "BOOKING_IN_PROGRESS"
   | "BOOKED"
   | "CANCELLATION"
   | "RESCHEDULING"
@@ -16,10 +22,16 @@ export type ConversationStateName =
 export type PatientIntent =
   | "GREETING"
   | "BOOK_APPOINTMENT"
+  | "SELECT_DOCTOR"
+  | "SELECT_DATE"
+  | "SELECT_TIME"
+  | "CHANGE_TIME_PREFERENCE"
+  | "PROVIDE_NAME"
   | "CHECK_AVAILABILITY"
   | "CONSULTATION_FEES"
   | "CLINIC_TIMINGS"
   | "CLINIC_LOCATION"
+  | "DERMATOLOGY_SERVICES"
   | "FAQ_GENERAL"
   | "RESCHEDULE_APPOINTMENT"
   | "CANCEL_APPOINTMENT"
@@ -29,9 +41,23 @@ export type PatientIntent =
   | "CONFIRM_NO"
   | "HUMAN_HANDOVER"
   | "MEDICAL_EMERGENCY"
+  | "MEDICAL_ADVICE_OR_DIAGNOSIS"
   | "OPT_OUT"
   | "OPT_IN"
   | "UNKNOWN";
+
+export type LastQuestionKey =
+  | "DOCTOR"
+  | "DATE"
+  | "SLOT"
+  | "NAME"
+  | "AGE"
+  | "PATIENT_TYPE"
+  | "REASON"
+  | "CONFIRMATION"
+  | "OTP"
+  | "RESCHEDULE_DATE_OR_SLOT"
+  | null;
 
 export interface OfferedSlot {
   start_time: string;
@@ -45,7 +71,10 @@ export interface InteractiveButton {
 }
 
 export interface ConversationStateContext {
+  whatsapp_contact_id?: string;
+  patient_id?: string | null;
   state: ConversationStateName;
+  current_intent?: PatientIntent;
   language?: "English" | "Hindi" | "Hinglish";
   selected_doctor_id?: string;
   selected_doctor_name?: string;
@@ -53,9 +82,16 @@ export interface ConversationStateContext {
   selected_slot?: string;
   selected_slot_label?: string;
   offered_slots?: OfferedSlot[];
+  all_day_slots?: OfferedSlot[];
   patient_name?: string;
+  age?: number | null;
+  patient_type?: "NEW" | "EXISTING";
   reason?: string;
-  pending_action?: "CANCEL" | "RESCHEDULE";
+  booking_status?: "NONE" | "IN_PROGRESS" | "CONFIRMED" | "FAILED";
+  last_question?: LastQuestionKey;
+  pending_action?: "BOOK" | "CANCEL" | "RESCHEDULE" | null;
+  last_processed_message_id?: string | null;
+  last_reply_preview?: string;
   target_appointment_id?: string;
   target_appointment_label?: string;
   otp_hash?: string;
@@ -72,21 +108,32 @@ export interface ClinicPublicContext {
   clinicAddress: string;
   currencySymbol: string;
   defaultConsultationFee: number;
+  defaultFollowUpFee: number;
   googleMapsUrl: string;
   emergencyContact: string;
   emergencyInstructions: string;
   parkingInfo: string;
   labTestInfo: string;
   homeConsultationAvailable: boolean;
+  walkinAccepted: boolean;
+  whatToBring: string;
+  cancellationPolicyText: string;
+  departments: string[];
   paymentMethods: string[];
   workingHoursText: string;
   doctors: Array<{
     id: string;
     full_name: string;
+    qualification: string;
     specialization: string;
     department: string;
     consultation_fee: number;
     appointment_duration: number;
+  }>;
+  procedures: Array<{
+    name: string;
+    category: string;
+    default_price: number;
   }>;
   faqs: Array<{
     question: string;
@@ -97,6 +144,7 @@ export interface ClinicPublicContext {
 }
 
 export interface EngineOutcome {
+  duplicate?: boolean;
   reply: string;
   buttons?: InteractiveButton[];
   intent: PatientIntent;

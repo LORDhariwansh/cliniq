@@ -72,6 +72,8 @@ const ORDERED_MIGRATIONS = [
   '202612160014_cliniq_wa_asset_permission_diagnostics.sql',
   '202612160015_cliniq_full_meta_diagnostics.sql',
   '202612170016_cliniq_whatsapp_engine_and_analytics.sql',
+  '202612170017_cliniq_whatsapp_atomic_booking_and_dedup.sql',
+  '202612180018_cliniq_whatsapp_coexistence_and_dashboard_stats.sql',
 ];
 
 const EDGE_FUNCTIONS = [

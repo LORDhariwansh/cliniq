@@ -540,6 +540,22 @@ serve(async (req: Request) => {
       delivery_status: result.ok ? "SENT" : "FAILED",
       error_message: result.ok ? null : safeError,
     });
+
+    if (action === "reply_conversation") {
+      await svc
+        .from("whatsapp_conversations")
+        .update({
+          ai_enabled: false,
+          status: "HUMAN_REQUIRED",
+          assigned_to: actorUserId,
+          handover_reason: "STAFF_MANUAL_REPLY",
+          unread_count: 0,
+          last_message_preview: (messageText || `[Template: ${templateName}]`).slice(0, 200),
+          last_message_at: new Date().toISOString(),
+        })
+        .eq("clinic_id", clinicId)
+        .eq("id", conversationId);
+    }
   }
 
   await svc.from("audit_logs").insert({

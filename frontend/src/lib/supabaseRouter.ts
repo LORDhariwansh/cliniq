@@ -313,6 +313,22 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     return data;
   }
 
+  if (path === '/clinic/settings' && method === 'GET') {
+    const ctx = await getMyContext();
+    const [{ data: clinic }, { data: settings, error }] = await Promise.all([
+      client.from('clinics').select('name, phone, address, city, state').eq('id', ctx.clinicId).maybeSingle(),
+      client.from('clinic_settings').select('*').eq('clinic_id', ctx.clinicId).eq('is_deleted', false).maybeSingle(),
+    ]);
+    if (error) throw new Error(error.message);
+    return {
+      ...(settings || {}),
+      clinic_id: ctx.clinicId,
+      clinic_name: clinic?.name || 'CLINIQ Clinic',
+      phone: clinic?.phone || null,
+      address: [clinic?.address, clinic?.city, clinic?.state].filter(Boolean).join(', ') || null,
+    };
+  }
+
   if (path === '/clinic/settings' && method === 'PUT') {
     const ctx = await getMyContext();
     const allowed: Record<string, any> = {
@@ -338,6 +354,9 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       emergency_instructions: bodyObj.emergency_instructions,
       parking_info: bodyObj.parking_info,
       home_consultation_available: bodyObj.home_consultation_available,
+      walkin_accepted: bodyObj.walkin_accepted,
+      what_to_bring: bodyObj.what_to_bring,
+      cancellation_policy_text: bodyObj.cancellation_policy_text,
       lab_test_info: bodyObj.lab_test_info,
       departments: bodyObj.departments,
     };
@@ -400,6 +419,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       ...(bodyObj.signature_image_url !== undefined ? { signature_image_url: bodyObj.signature_image_url } : {}),
       ...(bodyObj.phone !== undefined ? { phone: bodyObj.phone } : {}),
       ...(bodyObj.email !== undefined ? { email: bodyObj.email } : {}),
+      ...(bodyObj.is_active !== undefined ? { is_active: Boolean(bodyObj.is_active) } : {}),
       updated_at: new Date().toISOString(),
     };
     const { data, error } = await client
@@ -1368,7 +1388,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     const st = query.get('status');
     let req = client
       .from('whatsapp_conversations')
-      .select('*, whatsapp_contacts(phone_number, whatsapp_name, patient_id, consent_status)')
+      .select('*, whatsapp_contacts(phone_number, whatsapp_name, patient_id, consent_status, preferred_language)')
       .eq('clinic_id', ctx.clinicId)
       .eq('is_deleted', false)
       .order('last_message_at', { ascending: false })
@@ -1380,6 +1400,9 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       ...c,
       contact_phone: c.whatsapp_contacts?.phone_number || '',
       contact_name: c.whatsapp_contacts?.whatsapp_name || 'Patient',
+      patient_id: c.whatsapp_contacts?.patient_id || null,
+      preferred_language: c.whatsapp_contacts?.preferred_language || c.conversation_state?.language || 'en',
+      last_message_preview: c.last_message_preview || c.conversation_state?.last_reply_preview || '',
     }));
   }
 

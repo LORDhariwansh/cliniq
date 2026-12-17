@@ -190,24 +190,29 @@ serve(async (req: Request) => {
     : { whatsapp_access_token: "", whatsapp_app_secret: "", gemini_api_key: "" };
 
   // ------------------------------------------------------------------
-  // 3. STRICT HMAC-SHA256 SIGNATURE VERIFICATION
+  // 3. STRICT HMAC-SHA256 OR VERIFIED CENTRAL ROUTER SECRET VERIFICATION
   // ------------------------------------------------------------------
   const sigHeader = req.headers.get("x-hub-signature-256");
+  const routerSecretHeader = req.headers.get("x-cliniq-router-secret") ?? "";
+  const expectedRouterSecret = (Deno.env.get("CLINIQ_ROUTER_SECRET") ?? "").trim();
+  const validRouterHop = Boolean(
+    expectedRouterSecret && routerSecretHeader && timingSafeEqualStr(routerSecretHeader, expectedRouterSecret),
+  );
   const effectiveAppSecret = String(
     clinicVault.whatsapp_app_secret || Deno.env.get("WHATSAPP_APP_SECRET") || "",
   ).trim();
 
   if (effectiveAppSecret) {
     const validSig = await verifyMetaHmacSha256(rawBuf, sigHeader, effectiveAppSecret);
-    if (!validSig) {
+    if (!validSig && !validRouterHop) {
       return jsonResponse({ error: "Invalid X-Hub-Signature-256 webhook signature" }, 403, req);
     }
-  } else if (Deno.env.get("DENO_ENV") === "production") {
+  } else if (Deno.env.get("DENO_ENV") === "production" && !validRouterHop) {
     return jsonResponse({ error: "WhatsApp App Secret is not configured for HMAC validation" }, 403, req);
   }
 
   // ------------------------------------------------------------------
-  // 4. DEDUPLICATE, UPDATE STATUSES, PERSIST INBOUND & ENQUEUE AI JOB
+  // 4. DEDUPLICATE, COEXISTENCE ECHOES, STATUSES & ENQUEUE AI JOB
   // ------------------------------------------------------------------
   const workerBaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/+$/, "");
   const workerUrl = workerBaseUrl ? `${workerBaseUrl}/functions/v1/reminder-worker` : "";
@@ -220,19 +225,152 @@ serve(async (req: Request) => {
   let statusesUpdated = 0;
   let queuedJobs = 0;
   let duplicatesSkipped = 0;
+  let pausedSkipped = 0;
+  let coexistenceEchoesSynced = 0;
 
   for (const entry of entries) {
     const wabaId = String(entry?.id ?? "").trim();
     const changes = Array.isArray(entry?.changes) ? entry.changes : [];
 
     for (const change of changes) {
+      const changeField = String(change?.field ?? "messages").toLowerCase();
       const value = change?.value ?? {};
       const phoneId = String(value?.metadata?.phone_number_id ?? "").trim();
-      const config = await resolveClinicByWebhookMetadata(svc, phoneId, wabaId);
+      const matchesInitial =
+        resolvedConfig &&
+        ((phoneId && String(resolvedConfig.whatsapp_phone_number_id ?? "") === phoneId) ||
+          (wabaId && String(resolvedConfig.whatsapp_business_account_id ?? "") === wabaId));
+      const config = matchesInitial
+        ? resolvedConfig
+        : await resolveClinicByWebhookMetadata(svc, phoneId, wabaId);
       if (!config?.clinic_id) continue;
 
       const clinicId = String(config.clinic_id);
       const aiEnabledClinic = config.ai_enabled !== false;
+
+      // Coexistence Step A0: WhatsApp Business App state/contact sync & message history sync
+      if (changeField === "smb_app_state_sync" || changeField === "history") {
+        const stateSyncItems = Array.isArray(value?.state_sync) ? value.state_sync : [];
+        for (const item of stateSyncItems) {
+          const contactPhone = normalizeE164(String(item?.contact?.phone_number ?? ""));
+          const contactFull = String(item?.contact?.full_name ?? item?.contact?.first_name ?? "").trim();
+          if (contactPhone && contactFull) {
+            await svc
+              .from("whatsapp_contacts")
+              .update({ whatsapp_name: contactFull })
+              .eq("clinic_id", clinicId)
+              .eq("phone_number", contactPhone)
+              .eq("is_deleted", false);
+          }
+        }
+        continue;
+      }
+
+      // Coexistence Step A1: Mobile app outbound echoes (`smb_message_echoes`) pause AI cleanly
+      const echoes = Array.isArray(value?.message_echoes) ? value.message_echoes : [];
+      for (const echo of echoes) {
+        const wamid = String(echo?.id ?? "").trim();
+        const toRaw = String(echo?.to ?? echo?.recipient_id ?? "").trim();
+        const toE164 = normalizeE164(toRaw);
+        if (!wamid || !toE164) continue;
+
+        const { error: dupEchoErr } = await svc.from("whatsapp_webhook_events").insert({
+          clinic_id: clinicId,
+          event_id: wamid,
+          event_type: "SMB_MESSAGE_ECHO",
+          processing_status: "SYNCED",
+          payload: { wamid, to: redactPhone(toE164), source: "WHATSAPP_BUSINESS_APP" },
+        });
+        if (dupEchoErr) {
+          duplicatesSkipped++;
+          continue;
+        }
+
+        const { text: echoText, msgType } = extractInboundMessage(echo);
+        let { data: contact } = await svc
+          .from("whatsapp_contacts")
+          .select("*")
+          .eq("clinic_id", clinicId)
+          .eq("phone_number", toE164)
+          .eq("is_deleted", false)
+          .limit(1)
+          .maybeSingle();
+
+        if (!contact) {
+          const { data: createdC } = await svc
+            .from("whatsapp_contacts")
+            .insert({
+              clinic_id: clinicId,
+              phone_number: toE164,
+              whatsapp_name: "Patient",
+              consent_status: "OPTED_IN",
+            })
+            .select("*")
+            .single();
+          contact = createdC;
+        }
+        if (!contact) continue;
+
+        let { data: conv } = await svc
+          .from("whatsapp_conversations")
+          .select("*")
+          .eq("clinic_id", clinicId)
+          .eq("contact_id", contact.id)
+          .eq("is_deleted", false)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (!conv) {
+          const { data: createdConv } = await svc
+            .from("whatsapp_conversations")
+            .insert({
+              clinic_id: clinicId,
+              contact_id: contact.id,
+              status: "HUMAN_REQUIRED",
+              ai_enabled: false,
+              handover_reason: "COEXISTENCE_MOBILE_STAFF_REPLY",
+              conversation_state: { state: "HUMAN_HANDOFF", whatsapp_contact_id: contact.id },
+              unread_count: 0,
+              last_message_preview: echoText.slice(0, 200),
+              last_message_at: new Date().toISOString(),
+            })
+            .select("*")
+            .single();
+          conv = createdConv;
+        } else {
+          await svc
+            .from("whatsapp_conversations")
+            .update({
+              ai_enabled: false,
+              status: "HUMAN_REQUIRED",
+              handover_reason: "COEXISTENCE_MOBILE_STAFF_REPLY",
+              unread_count: 0,
+              last_message_preview: echoText.slice(0, 200),
+              last_message_at: new Date().toISOString(),
+            })
+            .eq("id", conv.id);
+        }
+
+        if (conv) {
+          await svc.from("whatsapp_messages").insert({
+            clinic_id: clinicId,
+            conversation_id: conv.id,
+            whatsapp_message_id: wamid,
+            direction: "OUTBOUND",
+            sender_type: "CLINIC_STAFF",
+            message_type: msgType.toUpperCase(),
+            message_content: echoText.slice(0, 4000),
+            structured_payload: {
+              type: msgType,
+              coexistence_echo: true,
+              source: "WHATSAPP_BUSINESS_APP",
+            },
+            delivery_status: "SENT",
+          });
+          coexistenceEchoesSynced++;
+        }
+      }
 
       // Step A: Fast delivery/read status tracking
       const statuses = Array.isArray(value?.statuses) ? value.statuses : [];
@@ -280,28 +418,19 @@ serve(async (req: Request) => {
         const fromE164 = normalizeE164(fromRaw);
         if (!wamid || !fromE164) continue;
 
-        // Idempotent duplicate webhook event check
-        const { data: existingEvt } = await svc
-          .from("whatsapp_webhook_events")
-          .select("id")
-          .eq("clinic_id", clinicId)
-          .eq("event_id", wamid)
-          .eq("is_deleted", false)
-          .limit(1)
-          .maybeSingle();
-
-        if (existingEvt) {
-          duplicatesSkipped++;
-          continue;
-        }
-
-        await svc.from("whatsapp_webhook_events").insert({
+        // Idempotent duplicate webhook event insert (unique index on clinic_id + event_id prevents concurrent doubles)
+        const { error: dupEvtErr } = await svc.from("whatsapp_webhook_events").insert({
           clinic_id: clinicId,
           event_id: wamid,
           event_type: String(msg?.type ?? "MESSAGE").toUpperCase(),
           processing_status: "QUEUED",
           payload: { wamid, from: redactPhone(fromE164), type: msg?.type ?? "text", model: DEFAULT_GEMINI_MODEL },
         });
+
+        if (dupEvtErr) {
+          duplicatesSkipped++;
+          continue;
+        }
 
         const { text: inboundText, buttonId, msgType } = extractInboundMessage(msg);
         const upperText = inboundText.trim().toUpperCase();
@@ -377,23 +506,26 @@ serve(async (req: Request) => {
           .maybeSingle();
 
         if (!conv) {
-          const { data: createdConv } = await svc
+          const { data: createdConv, error: convCreateErr } = await svc
             .from("whatsapp_conversations")
             .insert({
               clinic_id: clinicId,
               contact_id: contact.id,
               status: "OPEN",
               ai_enabled: aiEnabledClinic,
-              conversation_state: { state: "NEW" },
+              conversation_state: { state: "IDLE", whatsapp_contact_id: contact.id },
               unread_count: 1,
               last_message_preview: inboundText.slice(0, 200),
               last_message_at: new Date().toISOString(),
             })
             .select("*")
             .single();
+          if (convCreateErr) {
+            console.error("[whatsapp-webhook] conversation insert error:", convCreateErr.message);
+          }
           conv = createdConv;
         } else {
-          const { data: updatedConv } = await svc
+          const { data: updatedConv, error: convUpdateErr } = await svc
             .from("whatsapp_conversations")
             .update({
               unread_count: Number(conv.unread_count ?? 0) + 1,
@@ -404,6 +536,9 @@ serve(async (req: Request) => {
             .eq("id", conv.id)
             .select("*")
             .single();
+          if (convUpdateErr) {
+            console.error("[whatsapp-webhook] conversation update error:", convUpdateErr.message);
+          }
           conv = updatedConv ?? conv;
         }
 
@@ -444,6 +579,12 @@ serve(async (req: Request) => {
           continue;
         }
 
+        const isComplianceCmd = STOP_WORDS.has(upperText) || START_WORDS.has(upperText);
+        if ((!conv.ai_enabled || !aiEnabledClinic) && !isComplianceCmd) {
+          pausedSkipped++;
+          continue;
+        }
+
         const stateBefore = String(conv.conversation_state?.state ?? "NEW");
 
         // Enqueue durable AI job & wake reminder-worker asynchronously via Postgres pg_net
@@ -480,6 +621,8 @@ serve(async (req: Request) => {
       queued_jobs: queuedJobs,
       statuses_updated: statusesUpdated,
       duplicates_skipped: duplicatesSkipped,
+      paused_skipped: pausedSkipped,
+      coexistence_echoes_synced: coexistenceEchoesSynced,
       ack_latency_ms: Date.now() - ackStartMs,
     },
     200,

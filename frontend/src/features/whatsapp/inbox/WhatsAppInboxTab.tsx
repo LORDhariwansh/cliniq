@@ -231,6 +231,11 @@ export const WhatsAppInboxTab: React.FC<WhatsAppInboxTabProps> = ({
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-600">
                       {(selectedConv.preferred_language || 'en').toUpperCase()}
                     </span>
+                    {!selectedConv.ai_enabled && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                        AI Paused • Human Takeover
+                      </span>
+                    )}
                     {selectedConv.conversation_state?.state && (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
                         State: {selectedConv.conversation_state.state}
@@ -313,6 +318,8 @@ export const WhatsAppInboxTab: React.FC<WhatsAppInboxTabProps> = ({
                                 ? selectedConv.whatsapp_name || selectedConv.contact_name || 'Patient'
                                 : isAi
                                 ? 'AI Receptionist'
+                                : m.structured_payload?.coexistence_echo
+                                ? 'WhatsApp Business App (Staff Sync)'
                                 : 'Clinic Staff'}
                             </span>
                             <span>

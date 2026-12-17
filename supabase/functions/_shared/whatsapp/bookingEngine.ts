@@ -1,8 +1,7 @@
-import { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
-import { OfferedSlot } from "./types.ts";
+import type { OfferedSlot, SupabaseClientLike } from "./types.ts";
 
-function toIstDateAndTime(): { todayIso: string; nowTimeStr: string } {
-  const istMs = Date.now() + 5.5 * 3600_000;
+function toIstDateAndTime(nowMs = Date.now()): { todayIso: string; nowTimeStr: string } {
+  const istMs = nowMs + 5.5 * 3600_000;
   const d = new Date(istMs);
   return {
     todayIso: d.toISOString().slice(0, 10),
@@ -18,7 +17,7 @@ function addMinutes(time24: string, mins: number): string {
   return `${String(nh).padStart(2, "0")}:${String(nm).padStart(2, "0")}:00`;
 }
 
-function formatTime12(time24: string): string {
+export function formatTime12(time24: string): string {
   const [hRaw, mRaw] = time24.split(":").map((v) => Number(v) || 0);
   const mer = hRaw >= 12 ? "PM" : "AM";
   const h12 = hRaw % 12 === 0 ? 12 : hRaw % 12;
@@ -26,17 +25,19 @@ function formatTime12(time24: string): string {
 }
 
 export async function getAvailableSlotsForDate(
-  svc: SupabaseClient,
+  svc: SupabaseClientLike,
   clinicId: string,
   doctorId: string,
   dateIso: string,
-  maxSlots = 6,
+  maxDisplaySlots = 4,
+  nowMs = Date.now(),
 ): Promise<{
   available: boolean;
   doctorName: string;
   durationMinutes: number;
   reason?: string;
   slots: OfferedSlot[];
+  allSlots: OfferedSlot[];
 }> {
   const { data: doc } = await svc
     .from("doctors")
@@ -53,6 +54,7 @@ export async function getAvailableSlotsForDate(
       durationMinutes: 15,
       reason: "Selected doctor is currently unavailable.",
       slots: [],
+      allSlots: [],
     };
   }
 
@@ -72,6 +74,7 @@ export async function getAvailableSlotsForDate(
       durationMinutes: Number(doc.appointment_duration ?? 15),
       reason: `Clinic is closed on ${dateIso} (${holiday.name}).`,
       slots: [],
+      allSlots: [],
     };
   }
 
@@ -95,13 +98,14 @@ export async function getAvailableSlotsForDate(
       available: false,
       doctorName: String(doc.full_name),
       durationMinutes: Number(doc.appointment_duration ?? 15),
-      reason: "Clinic is closed on Sundays. Please pick Monday through Saturday.",
+      reason: "Our clinic is closed on Sundays. Please pick Monday through Saturday.",
       slots: [],
+      allSlots: [],
     };
   }
 
   const startCursor = String(sched?.start_time || "09:00:00").slice(0, 8);
-  const endLimit = String(sched?.end_time || "18:00:00").slice(0, 8);
+  const endLimit = String(sched?.end_time || "19:00:00").slice(0, 8);
   const stepMins = Math.max(10, Number(sched?.slot_duration || doc.appointment_duration || 15));
 
   const { data: bookedRows } = await svc
@@ -115,27 +119,28 @@ export async function getAvailableSlotsForDate(
     .not("status", "in", "(CANCELLED,NO_SHOW)");
 
   const bookedSet = new Set((bookedRows || []).map((r: any) => String(r.start_time).slice(0, 8)));
-  const { todayIso, nowTimeStr } = toIstDateAndTime();
+  const { todayIso, nowTimeStr } = toIstDateAndTime(nowMs);
   if (dateIso < todayIso) {
     return {
       available: false,
       doctorName: String(doc.full_name),
       durationMinutes: stepMins,
-      reason: "Please pick today or a future date.",
+      reason: "That date is in the past — please pick today or an upcoming date.",
       slots: [],
+      allSlots: [],
     };
   }
 
-  const slots: OfferedSlot[] = [];
+  const allSlots: OfferedSlot[] = [];
   let cursor = startCursor;
   let guard = 0;
-  while (cursor < endLimit && guard < 80 && slots.length < maxSlots) {
+  while (cursor < endLimit && guard < 100) {
     guard++;
     const slotEnd = addMinutes(cursor, stepMins);
     if (slotEnd > endLimit) break;
     const isFutureEnough = dateIso > todayIso || cursor >= nowTimeStr;
     if (isFutureEnough && !bookedSet.has(cursor)) {
-      slots.push({
+      allSlots.push({
         start_time: cursor,
         end_time: slotEnd,
         display_time: formatTime12(cursor),
@@ -145,16 +150,55 @@ export async function getAvailableSlotsForDate(
   }
 
   return {
-    available: slots.length > 0,
+    available: allSlots.length > 0,
     doctorName: String(doc.full_name),
     durationMinutes: stepMins,
-    reason: slots.length > 0 ? undefined : `All slots with ${doc.full_name} on ${dateIso} are booked.`,
-    slots,
+    reason: allSlots.length > 0 ? undefined : `All slots with ${doc.full_name} on ${dateIso} are taken.`,
+    slots: allSlots.slice(0, maxDisplaySlots),
+    allSlots,
   };
 }
 
+export async function findExistingPatientByPhone(
+  svc: SupabaseClientLike,
+  clinicId: string,
+  phoneE164: string,
+  existingPatientId?: string | null,
+): Promise<{ id: string; patient_id: string; full_name: string } | null> {
+  if (existingPatientId) {
+    const { data: byId } = await svc
+      .from("patients")
+      .select("id, patient_id, full_name")
+      .eq("clinic_id", clinicId)
+      .eq("id", existingPatientId)
+      .eq("is_deleted", false)
+      .maybeSingle();
+    if (byId) return byId as any;
+  }
+
+  const digits = phoneE164.replace(/\D/g, "").slice(-10);
+  if (digits.length < 8) return null;
+
+  const { data: existingList } = await svc
+    .from("patients")
+    .select("id, patient_id, full_name, phone")
+    .eq("clinic_id", clinicId)
+    .eq("is_deleted", false)
+    .ilike("phone", `%${digits}`)
+    .limit(1);
+
+  if (existingList && existingList.length > 0) {
+    return {
+      id: String(existingList[0].id),
+      patient_id: String(existingList[0].patient_id),
+      full_name: String(existingList[0].full_name),
+    };
+  }
+  return null;
+}
+
 async function safeNextClinicCode(
-  svc: SupabaseClient,
+  svc: SupabaseClientLike,
   clinicId: string,
   counterKey: string,
   prefix: string,
@@ -172,45 +216,20 @@ async function safeNextClinicCode(
       return data.trim();
     }
   } catch {
-    // Fall back safely if RPC fails
+    // Fall back safely if RPC unavailable in tests
   }
   return fallback;
 }
 
 export async function findOrCreatePatientByPhone(
-  svc: SupabaseClient,
+  svc: SupabaseClientLike,
   clinicId: string,
   phoneE164: string,
   fullName: string,
   existingPatientId?: string | null,
 ): Promise<{ id: string; patient_id: string; full_name: string } | null> {
-  if (existingPatientId) {
-    const { data: byId } = await svc
-      .from("patients")
-      .select("id, patient_id, full_name")
-      .eq("clinic_id", clinicId)
-      .eq("id", existingPatientId)
-      .eq("is_deleted", false)
-      .maybeSingle();
-    if (byId) return byId as any;
-  }
-
-  const digits = phoneE164.replace(/\D/g, "").slice(-10);
-  const { data: existingList } = await svc
-    .from("patients")
-    .select("id, patient_id, full_name, phone")
-    .eq("clinic_id", clinicId)
-    .eq("is_deleted", false)
-    .ilike("phone", `%${digits}`)
-    .limit(1);
-
-  if (existingList && existingList.length > 0) {
-    return {
-      id: String(existingList[0].id),
-      patient_id: String(existingList[0].patient_id),
-      full_name: String(existingList[0].full_name),
-    };
-  }
+  const existing = await findExistingPatientByPhone(svc, clinicId, phoneE164, existingPatientId);
+  if (existing) return existing;
 
   const cleanName = fullName.trim() || "WhatsApp Patient";
   const parts = cleanName.split(/\s+/);
@@ -273,12 +292,14 @@ export async function findOrCreatePatientByPhone(
 }
 
 export async function createWhatsAppAppointment(params: {
-  svc: SupabaseClient;
+  svc: SupabaseClientLike;
   clinicId: string;
   contactId: string;
   patientId: string | null;
   phoneE164: string;
   patientName: string;
+  age?: number | null;
+  patientType?: "NEW" | "EXISTING";
   doctorId: string;
   doctorName: string;
   dateIso: string;
@@ -286,11 +307,61 @@ export async function createWhatsAppAppointment(params: {
   durationMinutes?: number;
   reason?: string;
 }): Promise<
-  | { ok: true; appointmentNumber: string; appointmentId: string; displayTime: string; tokenNumber: number }
+  | {
+      ok: true;
+      appointmentNumber: string;
+      appointmentId: string;
+      displayTime: string;
+      tokenNumber: number;
+      patientId: string;
+      patientName: string;
+    }
   | { ok: false; collision: boolean; reason: string }
 > {
   const { svc, clinicId } = params;
   const dur = Math.max(10, Number(params.durationMinutes || 15));
+
+  // Preferred path: atomic Postgres advisory-lock RPC (Migration 0017/0018)
+  try {
+    const { data: rpcData, error: rpcErr } = await svc.rpc("book_whatsapp_appointment_atomic", {
+      p_clinic_id: clinicId,
+      p_payload: {
+        doctor_id: params.doctorId,
+        appointment_date: params.dateIso,
+        start_time: params.startTime,
+        duration_minutes: dur,
+        patient_id: params.patientId,
+        contact_id: params.contactId,
+        phone: params.phoneE164,
+        patient_name: params.patientName,
+        age: params.age ?? null,
+        patient_type: params.patientType || (params.patientId ? "EXISTING" : "NEW"),
+        reason: params.reason || "Dermatology consultation (WhatsApp AI Booking)",
+      },
+    });
+
+    if (!rpcErr && rpcData && typeof rpcData === "object") {
+      if (rpcData.ok) {
+        return {
+          ok: true,
+          appointmentNumber: String(rpcData.appointment_number),
+          appointmentId: String(rpcData.appointment_id),
+          displayTime: String(rpcData.display_time || formatTime12(params.startTime)),
+          tokenNumber: Number(rpcData.token_number),
+          patientId: String(rpcData.patient_id),
+          patientName: String(rpcData.patient_name || params.patientName),
+        };
+      }
+      return {
+        ok: false,
+        collision: Boolean(rpcData.collision),
+        reason: String(rpcData.reason || "Slot is no longer available."),
+      };
+    }
+  } catch {
+    // Fallback below only if RPC is unavailable (e.g. unit test mocks)
+  }
+
   const endTime = addMinutes(params.startTime, dur);
 
   // Double-booking re-check immediately prior to insert
@@ -311,7 +382,7 @@ export async function createWhatsAppAppointment(params: {
     return {
       ok: false,
       collision: true,
-      reason: `Slot ${formatTime12(params.startTime)} on ${params.dateIso} was just booked by someone else.`,
+      reason: `That ${formatTime12(params.startTime)} slot on ${params.dateIso} was just booked by someone else.`,
     };
   }
 
@@ -399,13 +470,16 @@ export async function createWhatsAppAppointment(params: {
     appointmentId: String(inserted.id),
     displayTime: formatTime12(params.startTime),
     tokenNumber: Number(inserted.token_number),
+    patientId: patient.id,
+    patientName: patient.full_name,
   };
 }
 
 export async function findUpcomingAppointmentsForPhone(
-  svc: SupabaseClient,
+  svc: SupabaseClientLike,
   clinicId: string,
   phoneE164: string,
+  nowMs = Date.now(),
 ): Promise<
   Array<{
     id: string;
@@ -430,7 +504,7 @@ export async function findUpcomingAppointmentsForPhone(
   const patientIds = (pats || []).map((p: any) => p.id);
   if (patientIds.length === 0) return [];
 
-  const { todayIso } = toIstDateAndTime();
+  const { todayIso } = toIstDateAndTime(nowMs);
   const { data: appts } = await svc
     .from("appointments")
     .select("id, appointment_number, appointment_date, start_time, status, doctor_id, doctors(full_name)")
@@ -475,15 +549,18 @@ export async function verifyOtpCodeHash(code: string, expectedHash: string): Pro
 }
 
 export async function executeOtpAppointmentMutation(params: {
-  svc: SupabaseClient;
+  svc: SupabaseClientLike;
   clinicId: string;
   appointmentId: string;
   action: "CANCEL" | "RESCHEDULE";
   cutoffHours: number;
   newDateIso?: string;
   newStartTime?: string;
+  nowMs?: number;
 }): Promise<{ ok: boolean; message: string }> {
   const { svc, clinicId } = params;
+  const nowMs = params.nowMs ?? Date.now();
+
   const { data: appt } = await svc
     .from("appointments")
     .select("id, appointment_number, appointment_date, start_time, duration_minutes, doctor_id, status")
@@ -496,13 +573,12 @@ export async function executeOtpAppointmentMutation(params: {
     return { ok: false, message: "Appointment not found." };
   }
 
-  // Enforce cancellation/reschedule cutoff window (IST +05:30)
   const slotEpoch = Date.parse(`${appt.appointment_date}T${String(appt.start_time).slice(0, 8)}+05:30`);
-  const hoursRemaining = (slotEpoch - Date.now()) / 3600_000;
+  const hoursRemaining = (slotEpoch - nowMs) / 3600_000;
   if (params.cutoffHours > 0 && hoursRemaining < params.cutoffHours) {
     return {
       ok: false,
-      message: `Self-service changes are disabled within ${params.cutoffHours} hours of the appointment. A receptionist will assist you shortly.`,
+      message: `Self-service changes aren't available within ${params.cutoffHours} hours of your visit. Let me connect you with our receptionist to help.`,
     };
   }
 
@@ -525,12 +601,12 @@ export async function executeOtpAppointmentMutation(params: {
     });
     return {
       ok: true,
-      message: `Appointment ${appt.appointment_number} (${appt.appointment_date} at ${formatTime12(String(appt.start_time))}) has been cancelled.`,
+      message: `Done — appointment ${appt.appointment_number} (${appt.appointment_date} at ${formatTime12(String(appt.start_time))}) has been cancelled. Let us know anytime if you'd like to rebook.`,
     };
   }
 
   if (!params.newDateIso || !params.newStartTime) {
-    return { ok: false, message: "Missing new date or slot for reschedule." };
+    return { ok: false, message: "Please share your preferred new date or time." };
   }
 
   const dur = Math.max(10, Number(appt.duration_minutes ?? 15));
@@ -553,7 +629,7 @@ export async function executeOtpAppointmentMutation(params: {
   if (conflict) {
     return {
       ok: false,
-      message: `That slot (${formatTime12(params.newStartTime)} on ${params.newDateIso}) is already booked. Please choose another time.`,
+      message: `That ${formatTime12(params.newStartTime)} slot on ${params.newDateIso} is already taken. Would another time work?`,
     };
   }
 
@@ -578,6 +654,6 @@ export async function executeOtpAppointmentMutation(params: {
 
   return {
     ok: true,
-    message: `Appointment ${appt.appointment_number} has been rescheduled to ${params.newDateIso} at ${formatTime12(params.newStartTime)}.`,
+    message: `All updated! Your appointment ${appt.appointment_number} is now moved to ${params.newDateIso} at ${formatTime12(params.newStartTime)}. 😊`,
   };
 }

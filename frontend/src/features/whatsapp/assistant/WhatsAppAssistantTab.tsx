@@ -21,6 +21,7 @@ import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms';
 import {
   AIConfigData,
   ClinicSettingsData,
+  DoctorSummaryItem,
   FAQItem,
 } from '../types';
 
@@ -42,6 +43,8 @@ interface WhatsAppAssistantTabProps {
   clinicSettings: ClinicSettingsData | null;
   onClinicSettingsChange: (next: ClinicSettingsData) => void;
   onSaveClinicFacts: (e: React.FormEvent) => Promise<void>;
+  doctors?: DoctorSummaryItem[];
+  onToggleDoctorActive?: (doc: DoctorSummaryItem) => Promise<void>;
   faqs: FAQItem[];
   onSaveFaq: (payload: {
     id?: string;
@@ -83,6 +86,8 @@ export const WhatsAppAssistantTab: React.FC<WhatsAppAssistantTabProps> = ({
   clinicSettings,
   onClinicSettingsChange,
   onSaveClinicFacts,
+  doctors = [],
+  onToggleDoctorActive,
   faqs,
   onSaveFaq,
   onToggleFaq,
@@ -356,6 +361,34 @@ export const WhatsAppAssistantTab: React.FC<WhatsAppAssistantTabProps> = ({
                 />
                 <span>Offer reception callback when day is full</span>
               </label>
+              <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(bookingBehavior.collect_age)}
+                  onChange={(e) =>
+                    onConfigChange({
+                      ...config,
+                      booking_behavior: { ...bookingBehavior, collect_age: e.target.checked },
+                    })
+                  }
+                  className="rounded text-blue-600"
+                />
+                <span>Collect patient age for new registrations</span>
+              </label>
+              <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(bookingBehavior.collect_visit_reason)}
+                  onChange={(e) =>
+                    onConfigChange({
+                      ...config,
+                      booking_behavior: { ...bookingBehavior, collect_visit_reason: e.target.checked },
+                    })
+                  }
+                  className="rounded text-blue-600"
+                />
+                <span>Collect brief reason for visit (optional)</span>
+              </label>
             </div>
           </div>
 
@@ -501,22 +534,83 @@ export const WhatsAppAssistantTab: React.FC<WhatsAppAssistantTabProps> = ({
                   className={INPUT_CONTROL_CLASS}
                 />
               </FormField>
-            </div>
-            <div className="flex items-center justify-between pt-2">
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+              <FormField label="Business Hours Summary" className="sm:col-span-2">
                 <input
-                  type="checkbox"
-                  checked={Boolean(clinicSettings.home_consultation_available)}
-                  onChange={(e) =>
-                    onClinicSettingsChange({
-                      ...clinicSettings,
-                      home_consultation_available: e.target.checked,
-                    })
+                  type="text"
+                  value={
+                    typeof clinicSettings.working_hours === 'string'
+                      ? clinicSettings.working_hours
+                      : clinicSettings.working_hours
+                      ? Object.entries(clinicSettings.working_hours)
+                          .map(([d, v]: [string, any]) =>
+                            typeof v === 'string'
+                              ? `${d}: ${v}`
+                              : `${d}: ${v?.start || v?.open || '09:00'}-${v?.end || v?.close || '19:00'}`,
+                          )
+                          .join(', ')
+                      : ''
                   }
-                  className="rounded text-blue-600"
+                  onChange={(e) =>
+                    onClinicSettingsChange({ ...clinicSettings, working_hours: e.target.value })
+                  }
+                  placeholder="Mon-Sat, 9:00 AM - 7:00 PM (Sunday Closed)"
+                  className={INPUT_CONTROL_CLASS}
                 />
-                <span>Home Consultations Available</span>
-              </label>
+              </FormField>
+              <FormField label="What Patients Should Bring" className="sm:col-span-2">
+                <input
+                  type="text"
+                  value={clinicSettings.what_to_bring || ''}
+                  onChange={(e) =>
+                    onClinicSettingsChange({ ...clinicSettings, what_to_bring: e.target.value })
+                  }
+                  placeholder="Carry prior prescriptions, current skincare products, or lab reports"
+                  className={INPUT_CONTROL_CLASS}
+                />
+              </FormField>
+              <FormField label="Cancellation & Rescheduling Policy" className="sm:col-span-2">
+                <input
+                  type="text"
+                  value={clinicSettings.cancellation_policy_text || ''}
+                  onChange={(e) =>
+                    onClinicSettingsChange({ ...clinicSettings, cancellation_policy_text: e.target.value })
+                  }
+                  placeholder="Free reschedule/cancellation up to 2 hours before appointment"
+                  className={INPUT_CONTROL_CLASS}
+                />
+              </FormField>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(clinicSettings.home_consultation_available)}
+                    onChange={(e) =>
+                      onClinicSettingsChange({
+                        ...clinicSettings,
+                        home_consultation_available: e.target.checked,
+                      })
+                    }
+                    className="rounded text-blue-600"
+                  />
+                  <span>Home Consultations</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clinicSettings.walkin_accepted !== false}
+                    onChange={(e) =>
+                      onClinicSettingsChange({
+                        ...clinicSettings,
+                        walkin_accepted: e.target.checked,
+                      })
+                    }
+                    className="rounded text-blue-600"
+                  />
+                  <span>Accepts Walk-ins</span>
+                </label>
+              </div>
               <Button type="submit" size="sm" variant="primary" leftIcon={<Save className="w-3.5 h-3.5" />}>
                 Sync Clinic Facts
               </Button>
@@ -524,6 +618,47 @@ export const WhatsAppAssistantTab: React.FC<WhatsAppAssistantTabProps> = ({
           </form>
         )}
       </div>
+
+      {/* Live Doctor Availability Controls */}
+      {doctors.length > 0 && (
+        <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Doctor Availability & WhatsApp Roster</h3>
+              <p className="text-xs text-slate-500">
+                Active doctors appear immediately in automated WhatsApp slot lookup & fee responses.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {doctors.map((doc) => (
+              <div
+                key={doc.id}
+                className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/70 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900 truncate">{doc.full_name}</p>
+                  <p className="text-xs text-slate-500 truncate">
+                    {doc.qualification} • {doc.specialization}
+                  </p>
+                  <p className="text-xs font-semibold text-slate-700 mt-1">
+                    Fee: ₹{doc.consultation_fee} • {doc.appointment_duration}m slots
+                  </p>
+                </div>
+                {onToggleDoctorActive && (
+                  <Button
+                    size="sm"
+                    variant={doc.is_active ? 'outline' : 'primary'}
+                    onClick={() => onToggleDoctorActive(doc)}
+                  >
+                    {doc.is_active ? 'Active' : 'Paused'}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Custom FAQs */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -636,6 +771,8 @@ export const WhatsAppAssistantTab: React.FC<WhatsAppAssistantTabProps> = ({
                 className={INPUT_CONTROL_CLASS}
               >
                 <option value="GENERAL">GENERAL</option>
+                <option value="DERMATOLOGY_SERVICES">DERMATOLOGY_SERVICES</option>
+                <option value="PRACTICAL">PRACTICAL</option>
                 <option value="LOCATION">LOCATION</option>
                 <option value="TIMINGS">TIMINGS</option>
                 <option value="FEES">FEES</option>
