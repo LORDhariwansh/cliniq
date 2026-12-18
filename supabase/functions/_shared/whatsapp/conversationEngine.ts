@@ -7,6 +7,7 @@ import {
   createWhatsAppAppointment,
   executeOtpAppointmentMutation,
   findExistingPatientByPhone,
+  findExistingSameDayAppointment,
   findUpcomingAppointmentsForPhone,
   formatTime12,
   generateOtpCodeAndHash,
@@ -449,13 +450,71 @@ export async function runConversationTurn(params: {
     nextStateContext: {
       ...partial.nextStateContext,
       whatsapp_contact_id: params.contact.id,
-      patient_id: nextState.patient_id ?? null,
+      patient_id: partial.nextStateContext.patient_id ?? nextState.patient_id ?? null,
       language: partial.nextStateContext.language || lang,
       current_intent: partial.intent,
       last_processed_message_id: inboundMsgId ?? partial.nextStateContext.last_processed_message_id ?? null,
       last_reply_preview: partial.reply.slice(0, 180),
     },
   });
+
+  const replySameDayLimit = async (
+    existingAppt: NonNullable<Awaited<ReturnType<typeof findExistingSameDayAppointment>>>,
+    dateIso: string,
+    doctorId?: string,
+    doctorName?: string,
+    aiUsed = false,
+    aiLatencyMs?: number,
+  ) => {
+    const dateLabel = formatHumanDate(dateIso, nowMs);
+    const todayIso = defaultIstTodayIso(nowMs);
+    const tmrwIso = defaultIstTomorrowIso(nowMs);
+    const nextDayIso = dateIso === todayIso ? tmrwIso : null;
+    const nextDayFree = nextDayIso
+      ? !(await findExistingSameDayAppointment(
+          params.svc,
+          params.clinicId,
+          params.contact.phone_number,
+          nextDayIso,
+          nextState.patient_id,
+        ))
+      : false;
+
+    const replyText =
+      lang === "Hindi" || lang === "Hinglish"
+        ? `Aapka *${dateLabel}* ko pehle se hi appointment (${existingAppt.appointment_number}, *${existingAppt.display_time}* — ${existingAppt.doctor_name}) book hai.\n\nWhatsApp par *ek din mein ek vyakti ke liye keval 1 appointment* book ho sakta hai. Kya aap apna existing appointment *Reschedule* karna chahenge ya *kisi aur din* ke liye book karein?`
+        : `You already have an appointment *${dateLabel}* (${existingAppt.appointment_number} at *${existingAppt.display_time}* with ${existingAppt.doctor_name}).\n\nOn WhatsApp, only *1 appointment per person per day* can be booked. Would you like to *Reschedule* this visit or pick *another date*?`;
+
+    const buttons: InteractiveButton[] = [
+      { id: "menu_reschedule", title: "Reschedule Visit" },
+      nextDayFree && nextDayIso
+        ? { id: `date:${nextDayIso}`, title: "Book Tomorrow" }
+        : { id: "menu_pick_date", title: "Pick Another Date" },
+      { id: "menu_cancel", title: "Cancel Existing" },
+    ];
+
+    return finalize({
+      reply: replyText,
+      buttons,
+      intent: "BOOK_APPOINTMENT",
+      stateAfter: "SELECTING_DATE",
+      handover: false,
+      aiUsed,
+      aiLatencyMs,
+      nextStateContext: {
+        ...nextState,
+        state: "SELECTING_DATE",
+        selected_doctor_id: doctorId || nextState.selected_doctor_id || existingAppt.doctor_id,
+        selected_doctor_name: doctorName || nextState.selected_doctor_name || existingAppt.doctor_name,
+        selected_date: undefined,
+        selected_slot: undefined,
+        selected_slot_label: undefined,
+        offered_slots: undefined,
+        last_question: "DATE",
+        pending_action: "BOOK",
+      },
+    });
+  };
 
   // ------------------------------------------------------------------
   // 1. OPT OUT / OPT IN
@@ -1062,6 +1121,15 @@ export async function runConversationTurn(params: {
         });
       }
 
+      if (bookingRes.same_day_limit && bookingRes.existing_appointment) {
+        return await replySameDayLimit(
+          bookingRes.existing_appointment,
+          nextState.selected_date,
+          nextState.selected_doctor_id,
+          nextState.selected_doctor_name,
+        );
+      }
+
       if (bookingRes.collision) {
         const refreshed = await getAvailableSlotsForDate(
           params.svc,
@@ -1300,8 +1368,42 @@ export async function runConversationTurn(params: {
       pickedSlotTime = nextState.offered_slots[0].start_time;
     }
 
+    if (cls.buttonAction === "menu_pick_date") {
+      return finalize({
+        reply:
+          lang === "Hindi" || lang === "Hinglish"
+            ? `Bilkul! Aap kis tarikh (date) ka appointment chahte hain? (jaise kal ya DD/MM/YYYY)`
+            : `Sure! Which date would you like to book with ${doc.full_name}? (e.g. tomorrow or DD/MM/YYYY)`,
+        intent: "BOOK_APPOINTMENT",
+        stateAfter: "SELECTING_DATE",
+        handover: false,
+        aiUsed: false,
+        nextStateContext: {
+          ...nextState,
+          state: "SELECTING_DATE",
+          selected_doctor_id: doc.id,
+          selected_doctor_name: doc.full_name,
+          selected_date: undefined,
+          selected_slot: undefined,
+          selected_slot_label: undefined,
+          last_question: "DATE",
+          pending_action: "BOOK",
+        },
+      });
+    }
+
     // Handle pure date change (clear old selected_slot)
     if (cls.extractedDateIso && cls.extractedDateIso !== nextState.selected_date && !pickedSlotTime) {
+      const sameDayExisting = await findExistingSameDayAppointment(
+        params.svc,
+        params.clinicId,
+        params.contact.phone_number,
+        cls.extractedDateIso,
+        nextState.patient_id,
+      );
+      if (sameDayExisting) {
+        return await replySameDayLimit(sameDayExisting, cls.extractedDateIso, doc.id, doc.full_name);
+      }
       const avail = await getAvailableSlotsForDate(
         params.svc,
         params.clinicId,
@@ -1360,6 +1462,16 @@ export async function runConversationTurn(params: {
     if (!targetDate) {
       const todayIso = defaultIstTodayIso(nowMs);
       const tmrwIso = defaultIstTomorrowIso(nowMs);
+      const existingToday = await findExistingSameDayAppointment(
+        params.svc,
+        params.clinicId,
+        params.contact.phone_number,
+        todayIso,
+        nextState.patient_id,
+      );
+      if (existingToday) {
+        return await replySameDayLimit(existingToday, todayIso, doc.id, doc.full_name);
+      }
       const todayAvail = await getAvailableSlotsForDate(params.svc, params.clinicId, doc.id, todayIso, 3, nowMs);
       if (todayAvail.available) {
         const suggested = cls.slotPreference
@@ -1440,6 +1552,20 @@ export async function runConversationTurn(params: {
             pending_action: "BOOK",
           },
         });
+      }
+    }
+
+    // Enforce strict 1-appointment-per-person-per-day rule on any resolved targetDate
+    if (targetDate) {
+      const sameDayExisting = await findExistingSameDayAppointment(
+        params.svc,
+        params.clinicId,
+        params.contact.phone_number,
+        targetDate,
+        nextState.patient_id,
+      );
+      if (sameDayExisting) {
+        return await replySameDayLimit(sameDayExisting, targetDate, doc.id, doc.full_name);
       }
     }
 
@@ -1782,6 +1908,23 @@ export async function runConversationTurn(params: {
     );
     const targetDate = aiResult.preferred_date || nextState.selected_date || defaultIstTodayIso(nowMs);
     if (doc) {
+      const sameDayExistingAi = await findExistingSameDayAppointment(
+        params.svc,
+        params.clinicId,
+        params.contact.phone_number,
+        targetDate,
+        nextState.patient_id,
+      );
+      if (sameDayExistingAi) {
+        return await replySameDayLimit(
+          sameDayExistingAi,
+          targetDate,
+          doc.id,
+          doc.full_name,
+          true,
+          aiResult.latencyMs,
+        );
+      }
       const avail = await getAvailableSlotsForDate(params.svc, params.clinicId, doc.id, targetDate, 3, nowMs);
       if (aiResult.preferred_time_24h) {
         const hit = avail.allSlots.find((s) => s.start_time === aiResult.preferred_time_24h);

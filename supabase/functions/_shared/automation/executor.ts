@@ -8,6 +8,17 @@ import {
 
 const META_GRAPH_VERSION = "v21.0";
 
+function formatTime12Short(timeStr: string): string {
+  const clean = String(timeStr || "").slice(0, 5);
+  const [hRaw, mRaw] = clean.split(":");
+  const hNum = Number(hRaw);
+  const mNum = Number(mRaw);
+  if (!Number.isFinite(hNum) || !Number.isFinite(mNum)) return clean;
+  const suffix = hNum >= 12 ? "PM" : "AM";
+  const h12 = hNum % 12 === 0 ? 12 : hNum % 12;
+  return `${h12}:${String(mNum).padStart(2, "0")} ${suffix}`;
+}
+
 export interface AutomationExecutionSummary {
   claimed: number;
   completed: number;
@@ -636,8 +647,19 @@ export async function executePendingAutomationJobs(
         const fbLink = fb?.feedback_token
           ? `${appBaseUrl.replace(/\/$/, "")}/feedback/${fb.feedback_token}`
           : "";
-        messageText = `Thank you for visiting ${clinicName}, ${payload.patient_name || "Patient"}! We'd love your quick feedback — reply with a rating 1 to 5 or share here: ${fbLink}`;
+        const docName = String(payload.doctor_name || "our doctor");
+        messageText = `Thank you for visiting ${clinicName}, ${payload.patient_name || "Patient"}! 🙏 Thank you for consulting with ${docName}. We hope your visit went smoothly.${fbLink ? ` You can share a quick 1–5 rating here anytime: ${fbLink}` : " Reply 1–5 anytime to rate your visit."}`;
         extraMeta = { feedback_id: fb?.id, feedback_url: fbLink };
+      } else if (job.rule_key === "followup.created.whatsapp_confirmation") {
+        // Strictly NON-PHI: only date, time, doctor, token, and ref (NEVER diagnosis/clinical notes)
+        const docName = String(payload.doctor_name || "your doctor");
+        const dateStr = String(payload.follow_up_date || "");
+        const bookedNo = payload.followup_appointment_number ? String(payload.followup_appointment_number) : "";
+        const bookedTime = payload.followup_start_time ? formatTime12Short(String(payload.followup_start_time)) : "";
+        const tokenPart = payload.followup_token_number ? `, Token #${payload.followup_token_number}` : "";
+        messageText = bookedNo && bookedTime
+          ? `Hello ${payload.patient_name || "Patient"}, your follow-up visit at ${clinicName} with ${docName} has been automatically booked for ${dateStr} at ${bookedTime} (Ref ${bookedNo}${tokenPart}). Reply RESCHEDULE anytime if you need another time. Reply STOP to opt out.`
+          : `Hello ${payload.patient_name || "Patient"}, your follow-up review at ${clinicName} with ${docName} is due on ${dateStr}. Reply BOOK anytime to choose your slot. Reply STOP to opt out.`;
       } else if (job.rule_key === "appointment.created.whatsapp_confirmation") {
         messageText = `Hello ${payload.patient_name || "Patient"}, your appointment at ${clinicName} with ${payload.doctor_name || "our dermatologist"} is confirmed for ${payload.appointment_date || ""} at ${String(payload.start_time || "").slice(0, 5)} (Token #${payload.token_number || "-"}). Reply RESCHEDULE or CANCEL anytime. Reply STOP to opt out.`;
       } else if (job.rule_key === "appointment.reminder.24h" || job.rule_key === "appointment.reminder.2h") {

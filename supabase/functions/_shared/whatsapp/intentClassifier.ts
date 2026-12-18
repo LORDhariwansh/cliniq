@@ -300,6 +300,21 @@ export function classifyPatientMessage(
     if (cleanBtn === "menu_services") {
       return { ...base, intent: "DERMATOLOGY_SERVICES" };
     }
+    if (cleanBtn === "menu_reschedule") {
+      return { ...base, intent: "RESCHEDULE_APPOINTMENT" };
+    }
+    if (cleanBtn === "menu_cancel") {
+      return { ...base, intent: "CANCEL_APPOINTMENT" };
+    }
+    if (cleanBtn === "menu_pick_date") {
+      return { ...base, intent: "BOOK_APPOINTMENT" };
+    }
+    if (cleanBtn.startsWith("date:")) {
+      const iso = cleanBtn.slice(5).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+        return { ...base, intent: "SELECT_DATE", extractedDateIso: iso };
+      }
+    }
     if (cleanBtn === "confirm_booking_yes") {
       return { ...base, intent: "CONFIRM_YES", isAffirmation: true };
     }

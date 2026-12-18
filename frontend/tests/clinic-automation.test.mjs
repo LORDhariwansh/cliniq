@@ -183,3 +183,41 @@ test('Test 16, 17, 18 & 20: Scheduler backoff, zero setTimeout durable jobs, Sto
   assert.ok(mig20.includes('REVOKE ALL ON FUNCTION public.emit_automation_event') && mig20.includes('REVOKE ALL ON FUNCTION public.claim_due_automation_jobs'));
   assert.ok(mig21.includes('REVOKE ALL ON FUNCTION public.get_digital_checkin_context') && mig21.includes('REVOKE ALL ON FUNCTION public.submit_patient_feedback'));
 });
+
+test('Test 21, 22 & 23: Zero-touch auto follow-up, 15-min Thank You WhatsApp, and 1-per-day WhatsApp booking limit', () => {
+  const mig22 = fs.readFileSync(
+    path.join(repoDir, 'supabase', 'migrations', '202612180022_cliniq_auto_followup_thankyou_daily_limit.sql'),
+    'utf8',
+  );
+  const bookingSrc = fs.readFileSync(
+    path.join(repoDir, 'supabase', 'functions', '_shared', 'whatsapp', 'bookingEngine.ts'),
+    'utf8',
+  );
+  const followupsSrc = fs.readFileSync(
+    path.join(frontendDir, 'src', 'features', 'reception', 'follow-ups', 'FollowUpsPage.tsx'),
+    'utf8',
+  );
+
+  // 1) Zero human interaction in follow-up: automatic slot scheduling + non-PHI confirmation rule
+  assert.ok(mig22.includes('CREATE OR REPLACE FUNCTION public.auto_schedule_encounter_followup(p_encounter_id UUID)'));
+  assert.ok(mig22.includes("'AUTO_FOLLOWUP'") && mig22.includes("'followup.created.whatsapp_confirmation'"));
+  assert.ok(mig22.includes("v_rule.rule_key = 'appointment.created.whatsapp_confirmation'") && mig22.includes("'AUTO_FOLLOWUP', 'DOCTOR_FOLLOWUP'"));
+  assert.ok(mig22.includes("'Scheduled follow-up visit'"));
+  assert.ok(executorSrc.includes('job.rule_key === "followup.created.whatsapp_confirmation"'));
+  assert.ok(executorSrc.includes('automatically booked') && executorSrc.includes('Strictly NON-PHI'));
+  assert.ok(followupsSrc.includes('Auto-Booked'));
+
+  // 2) 15-minute post-consultation Thank You WhatsApp + frequent pg_cron tick
+  assert.ok(mig22.includes('ALTER COLUMN feedback_delay_minutes SET DEFAULT 15'));
+  assert.ok(mig22.includes('delay_minutes = 15'));
+  assert.ok(mig22.includes("'*/2 * * * *'"));
+  assert.ok(executorSrc.includes('Thank you for visiting') && executorSrc.includes('Thank you for consulting with'));
+  assert.ok(consultSrc.includes('15-min post-consultation Thank You WhatsApp queued automatically'));
+
+  // 3) Strict 1 appointment per person per day on WhatsApp (RPC + BEFORE INSERT guard + bookingEngine)
+  assert.ok(mig22.includes("'same_day_limit', true"));
+  assert.ok(mig22.includes('CREATE OR REPLACE FUNCTION public.trg_enforce_whatsapp_daily_limit()'));
+  assert.ok(mig22.includes('SAME_DAY_LIMIT: Only 1 WhatsApp appointment per person per day'));
+  assert.ok(bookingSrc.includes('export async function findExistingSameDayAppointment'));
+  assert.ok(bookingSrc.includes('same_day_limit: true'));
+});

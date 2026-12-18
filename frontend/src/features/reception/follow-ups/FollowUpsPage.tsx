@@ -167,13 +167,20 @@ export const FollowUpsPage: React.FC = () => {
           >
             WhatsApp
           </Button>
-          <Button
-            size="sm"
-            leftIcon={<Calendar className="w-3.5 h-3.5" />}
-            onClick={() => navigate(`/reception/appointments?action=new&patient=${f.patient_id}`)}
-          >
-            Schedule
-          </Button>
+          {f.status === 'BOOKED' ? (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
+              <Calendar className="w-3.5 h-3.5" />
+              Auto-Booked
+            </span>
+          ) : (
+            <Button
+              size="sm"
+              leftIcon={<Calendar className="w-3.5 h-3.5" />}
+              onClick={() => navigate(`/reception/appointments?action=new&patient=${f.patient_id}`)}
+            >
+              Schedule
+            </Button>
+          )}
         </div>
       ),
     },

@@ -1158,9 +1158,13 @@ export const DoctorConsultation: React.FC = () => {
                   {followupMode === 'none'
                     ? 'No follow-up visit scheduled'
                     : followupMode === 'custom' && customFollowupDate
-                    ? `Follow-up scheduled for ${customFollowupDate}`
-                    : `Follow-up logged for ${followupDays} days from today`}
+                    ? `Follow-up auto-booked for ${customFollowupDate} (WhatsApp confirmation & reminders queued automatically)`
+                    : `Follow-up auto-booked for ${followupDays} days from today (WhatsApp confirmation & reminders queued)`}
                 </span>
+              </p>
+              <p className="flex items-center gap-1.5 font-bold text-slate-800">
+                <CheckCircle2 className="w-3.5 h-3.5 text-teal-600" />
+                <span>15-min post-consultation Thank You WhatsApp queued automatically</span>
               </p>
             </div>
 

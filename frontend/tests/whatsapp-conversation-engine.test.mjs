@@ -1194,3 +1194,60 @@ test('Scenario R: Multi-patient isolation & non-restrictive sender routing acros
   assert.equal(bookedByP2.start_time, '14:30:00');
   assert.equal(bookedByP3.start_time, '15:00:00');
 });
+
+test('Scenario S: Strict 1-appointment-per-person-per-day WhatsApp limit (blocks second same-day booking, allows another day or after cancellation)', async () => {
+  const svc = createMockSupabase();
+  const bot = createRunner(svc, {
+    conversation: { id: 'conv-limit-1', contact_id: 'contact-limit-1' },
+    contact: { id: 'contact-limit-1', phone_number: '+919826011223', whatsapp_name: 'Karan Joshi' },
+  });
+
+  // 1) Patient books their 1 allowed appointment today (2026-12-17 at 2:30 PM)
+  const r1 = await bot.send('Book today 2:30 PM', { inboundMessageId: 'wamid.lim.1' });
+  assert.equal(r1.nextState.state, 'COLLECTING_PATIENT_DETAILS');
+  await bot.send('Karan Joshi', { inboundMessageId: 'wamid.lim.2' });
+  const r2 = await bot.send('yes', { inboundMessageId: 'wamid.lim.3' });
+  assert.equal(r2.nextState.state, 'BOOKED');
+  assert.equal(
+    svc.tables.appointments.filter((a) => a.appointment_date === '2026-12-17' && a.status !== 'CANCELLED').length,
+    3, // 2 seeded appointments + Karan's 1 appointment
+  );
+
+  // 2) Same person tries to book a second appointment today via WhatsApp -> politely blocked!
+  const dupToday = await bot.send('Book today 4:00 PM', { inboundMessageId: 'wamid.lim.4' });
+  assert.equal(dupToday.nextState.state, 'SELECTING_DATE');
+  assert.ok(dupToday.reply.includes('1 appointment per person per day'));
+  assert.ok(dupToday.buttons.some((b) => b.id === 'menu_reschedule'));
+  assert.ok(dupToday.buttons.some((b) => b.id === 'date:2026-12-18'));
+  assert.equal(
+    svc.tables.appointments.filter((a) => a.patient_id === r2.nextState.patient_id && a.appointment_date === '2026-12-17').length,
+    1,
+    'Second same-day appointment must NOT be created',
+  );
+
+  // 3) Booking on a different date (tomorrow 2026-12-18) succeeds cleanly!
+  const tmrwPrompt = await bot.send('Book Tomorrow', {
+    buttonId: 'date:2026-12-18',
+    inboundMessageId: 'wamid.lim.5',
+  });
+  assert.equal(tmrwPrompt.nextState.state, 'SELECTING_SLOT');
+  assert.equal(tmrwPrompt.nextState.selected_date, '2026-12-18');
+  const tmrwSlot = await bot.send('11:00 AM', { inboundMessageId: 'wamid.lim.6' });
+  assert.equal(tmrwSlot.nextState.state, 'AWAITING_CONFIRMATION');
+  const tmrwConfirm = await bot.send('yes', { inboundMessageId: 'wamid.lim.7' });
+  assert.equal(tmrwConfirm.nextState.state, 'BOOKED');
+  assert.equal(
+    svc.tables.appointments.filter((a) => a.patient_id === r2.nextState.patient_id && a.appointment_date === '2026-12-18').length,
+    1,
+  );
+
+  // 4) Cancelling Today's existing booking frees today so the patient can book a new today slot if needed
+  for (const a of svc.tables.appointments) {
+    if (a.patient_id === r2.nextState.patient_id && a.appointment_date === '2026-12-17') {
+      a.status = 'CANCELLED';
+    }
+  }
+  const rebookToday = await bot.send('Book today 4:00 PM', { inboundMessageId: 'wamid.lim.8' });
+  assert.equal(rebookToday.nextState.state, 'AWAITING_CONFIRMATION');
+  assert.equal(rebookToday.nextState.selected_slot, '16:00:00');
+});

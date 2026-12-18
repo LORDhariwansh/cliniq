@@ -770,6 +770,9 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       p_reason: bodyObj.cancellation_reason || bodyObj.reason || null,
     });
     if (error) throw new Error(error.message);
+    if (String(bodyObj.status || '').toUpperCase() === 'COMPLETED') {
+      invokeEdgeFunction('reminder-worker', { action: 'process_due' }).catch(() => null);
+    }
     return data;
   }
 
@@ -878,6 +881,10 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
         coordinates_json: p.coordinates_json || [],
         notes: p.notes || null,
       });
+    }
+
+    if (bodyObj.follow_up_date && !bodyObj.appointment_id) {
+      invokeEdgeFunction('reminder-worker', { action: 'process_due' }).catch(() => null);
     }
 
     return enc;

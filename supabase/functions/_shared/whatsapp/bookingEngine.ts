@@ -291,6 +291,73 @@ export async function findOrCreatePatientByPhone(
   return created as any;
 }
 
+export interface ExistingSameDayBooking {
+  id: string;
+  appointment_number: string;
+  appointment_date: string;
+  start_time: string;
+  display_time: string;
+  status: string;
+  doctor_name: string;
+  doctor_id: string;
+}
+
+export async function findExistingSameDayAppointment(
+  svc: SupabaseClientLike,
+  clinicId: string,
+  phoneE164: string,
+  dateIso: string,
+  patientId?: string | null,
+): Promise<ExistingSameDayBooking | null> {
+  if (!dateIso) return null;
+
+  const patientIds: string[] = [];
+  if (patientId) patientIds.push(patientId);
+
+  const digits = phoneE164.replace(/\D/g, "").slice(-10);
+  if (digits.length >= 8) {
+    const { data: pats } = await svc
+      .from("patients")
+      .select("id")
+      .eq("clinic_id", clinicId)
+      .eq("is_deleted", false)
+      .ilike("phone", `%${digits}`)
+      .limit(5);
+    for (const p of pats || []) {
+      if (p?.id && !patientIds.includes(String(p.id))) {
+        patientIds.push(String(p.id));
+      }
+    }
+  }
+
+  if (patientIds.length === 0) return null;
+
+  const { data: appt } = await svc
+    .from("appointments")
+    .select("id, appointment_number, appointment_date, start_time, status, doctor_id, doctors(full_name)")
+    .eq("clinic_id", clinicId)
+    .in("patient_id", patientIds)
+    .eq("appointment_date", dateIso)
+    .eq("is_deleted", false)
+    .not("status", "in", "(CANCELLED,NO_SHOW)")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!appt) return null;
+
+  return {
+    id: String(appt.id),
+    appointment_number: String(appt.appointment_number || ""),
+    appointment_date: String(appt.appointment_date),
+    start_time: String(appt.start_time).slice(0, 8),
+    display_time: formatTime12(String(appt.start_time)),
+    status: String(appt.status),
+    doctor_name: String((appt as any).doctors?.full_name || "Clinic Doctor"),
+    doctor_id: String(appt.doctor_id),
+  };
+}
+
 export async function createWhatsAppAppointment(params: {
   svc: SupabaseClientLike;
   clinicId: string;
@@ -316,12 +383,18 @@ export async function createWhatsAppAppointment(params: {
       patientId: string;
       patientName: string;
     }
-  | { ok: false; collision: boolean; reason: string }
+  | {
+      ok: false;
+      collision: boolean;
+      same_day_limit?: boolean;
+      existing_appointment?: ExistingSameDayBooking;
+      reason: string;
+    }
 > {
   const { svc, clinicId } = params;
   const dur = Math.max(10, Number(params.durationMinutes || 15));
 
-  // Preferred path: atomic Postgres advisory-lock RPC (Migration 0017/0018)
+  // Preferred path: atomic Postgres advisory-lock RPC (Migration 0017/0018/0022)
   try {
     const { data: rpcData, error: rpcErr } = await svc.rpc("book_whatsapp_appointment_atomic", {
       p_clinic_id: clinicId,
@@ -355,11 +428,31 @@ export async function createWhatsAppAppointment(params: {
       return {
         ok: false,
         collision: Boolean(rpcData.collision),
+        same_day_limit: Boolean(rpcData.same_day_limit),
+        existing_appointment: rpcData.existing_appointment ?? undefined,
         reason: String(rpcData.reason || "Slot is no longer available."),
       };
     }
   } catch {
     // Fallback below only if RPC is unavailable (e.g. unit test mocks)
+  }
+
+  // Enforce strict 1 appointment per person per day in TS fallback path too
+  const existingSameDay = await findExistingSameDayAppointment(
+    svc,
+    clinicId,
+    params.phoneE164,
+    params.dateIso,
+    params.patientId,
+  );
+  if (existingSameDay) {
+    return {
+      ok: false,
+      collision: false,
+      same_day_limit: true,
+      existing_appointment: existingSameDay,
+      reason: `Only 1 appointment per person per day can be booked on WhatsApp. You already have ${existingSameDay.appointment_number} at ${existingSameDay.display_time} on ${params.dateIso} with ${existingSameDay.doctor_name}.`,
+    };
   }
 
   const endTime = addMinutes(params.startTime, dur);
@@ -563,7 +656,7 @@ export async function executeOtpAppointmentMutation(params: {
 
   const { data: appt } = await svc
     .from("appointments")
-    .select("id, appointment_number, appointment_date, start_time, duration_minutes, doctor_id, status")
+    .select("id, patient_id, appointment_number, appointment_date, start_time, duration_minutes, doctor_id, status")
     .eq("clinic_id", clinicId)
     .eq("id", params.appointmentId)
     .eq("is_deleted", false)
@@ -611,6 +704,27 @@ export async function executeOtpAppointmentMutation(params: {
 
   const dur = Math.max(10, Number(appt.duration_minutes ?? 15));
   const newEndTime = addMinutes(params.newStartTime, dur);
+
+  if (appt.patient_id && params.newDateIso !== String(appt.appointment_date)) {
+    const { data: sameDayOther } = await svc
+      .from("appointments")
+      .select("id, appointment_number, start_time")
+      .eq("clinic_id", clinicId)
+      .eq("patient_id", appt.patient_id)
+      .eq("appointment_date", params.newDateIso)
+      .eq("is_deleted", false)
+      .neq("id", appt.id)
+      .not("status", "in", "(CANCELLED,NO_SHOW)")
+      .limit(1)
+      .maybeSingle();
+
+    if (sameDayOther) {
+      return {
+        ok: false,
+        message: `You already have appointment ${sameDayOther.appointment_number} (${formatTime12(String(sameDayOther.start_time))}) on ${params.newDateIso}. Only 1 appointment per day can be kept on WhatsApp — please pick another date.`,
+      };
+    }
+  }
 
   const { data: conflict } = await svc
     .from("appointments")
