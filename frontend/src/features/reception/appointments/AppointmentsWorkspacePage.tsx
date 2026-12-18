@@ -14,6 +14,11 @@ import {
 } from 'lucide-react';
 import { apiRequest, getLocalTodayIso } from '../../../lib/api';
 import { buildTelemedicineJoinUrl } from '../../../lib/phase6Helpers';
+import { copyTextReliably } from '../../../lib/shareUtils';
+import {
+  ShareTelemedicineLinkModal,
+  TelemedicineShareState,
+} from '../../../components/telemedicine/ShareTelemedicineLinkModal';
 import { NoShowPredictionsPanel } from './NoShowPredictionsPanel';
 import { DatePicker } from '../../../components/forms/DatePicker';
 import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
@@ -120,6 +125,7 @@ export const AppointmentsWorkspacePage: React.FC = () => {
   const [recalculatingNoshow, setRecalculatingNoshow] = useState(false);
   const [sendingReminderApptId, setSendingReminderApptId] = useState<string | null>(null);
   const [teleLaunchingId, setTeleLaunchingId] = useState<string | null>(null);
+  const [teleShareState, setTeleShareState] = useState<TelemedicineShareState | null>(null);
 
   const [isBookOpen, setIsBookOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -287,16 +293,84 @@ export const AppointmentsWorkspacePage: React.FC = () => {
       const joinUrl = sess?.raw_join_token
         ? buildTelemedicineJoinUrl(sess.raw_join_token, window.location.origin)
         : '';
-      if (joinUrl && navigator.clipboard) {
-        await navigator.clipboard.writeText(joinUrl).catch(() => {});
+      const copied = joinUrl ? await copyTextReliably(joinUrl) : false;
+      const delivery = sess?.whatsapp_delivery || null;
+      const st = String(delivery?.status || '').toUpperCase();
+
+      if (st === 'SENT') {
+        notify(
+          `Video room ${sess?.room_code || 'ready'} created, WhatsApp invite sent${copied ? ' & link copied!' : '!'}`,
+          'success',
+        );
+      } else if (st === 'SKIPPED' || st === 'FAILED' || st === 'NO_PHONE') {
+        notify(
+          `Video room ${sess?.room_code || 'ready'} created. Auto-WhatsApp ${st.toLowerCase()}: ${delivery?.reason || 'share manually below.'}`,
+          'warning',
+        );
+      } else {
+        notify(
+          `Video room ${sess?.room_code || 'ready'} created${copied ? ' & patient join link copied.' : '.'}`,
+          'success',
+        );
       }
-      notify(
-        `Video room ${sess?.room_code || 'ready'} created, WhatsApp invite queued & patient join link copied.`,
-        'success',
-      );
+
+      if (joinUrl) {
+        setTeleShareState({
+          appointmentId: appt.id,
+          roomCode: sess?.room_code || 'Video Room',
+          patientName: sess?.patient_name || appt.patient_name || 'Patient',
+          patientPhone: sess?.patient_phone || appt.patient_phone || null,
+          doctorName: sess?.doctor_name || appt.doctor_name || null,
+          appointmentDate: sess?.appointment_date || appt.appointment_date || null,
+          startTime: sess?.start_time || appt.start_time || null,
+          joinUrl,
+          copiedAutomatically: copied,
+          whatsappDelivery: delivery,
+        });
+      }
       await loadAppointments();
     } catch (err: any) {
       notify(err?.message || 'Unable to prepare telemedicine room', 'error');
+    } finally {
+      setTeleLaunchingId(null);
+    }
+  };
+
+  const handleRetryTeleWhatsapp = async (appointmentId: string) => {
+    setTeleLaunchingId(appointmentId);
+    try {
+      const sess = await apiRequest<any>('/telemedicine/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          appointment_id: appointmentId,
+          send_whatsapp: true,
+          app_base_url: window.location.origin,
+        }),
+      });
+      const joinUrl = sess?.raw_join_token
+        ? buildTelemedicineJoinUrl(sess.raw_join_token, window.location.origin)
+        : teleShareState?.joinUrl || '';
+      const delivery = sess?.whatsapp_delivery || null;
+      const st = String(delivery?.status || '').toUpperCase();
+      if (st === 'SENT') {
+        notify(`WhatsApp video invite sent for ${sess?.room_code || 'session'}.`, 'success');
+      } else {
+        notify(
+          `Auto-WhatsApp ${st.toLowerCase()}: ${delivery?.reason || 'use Share or Open in WhatsApp below.'}`,
+          'warning',
+        );
+      }
+      setTeleShareState((prev) =>
+        prev
+          ? {
+              ...prev,
+              joinUrl,
+              whatsappDelivery: delivery,
+            }
+          : prev,
+      );
+    } catch (err: any) {
+      notify(err?.message || 'Unable to resend WhatsApp video invite', 'error');
     } finally {
       setTeleLaunchingId(null);
     }
@@ -1006,6 +1080,13 @@ export const AppointmentsWorkspacePage: React.FC = () => {
           setCancelTarget(null);
           await handleStatusChange(t, 'CANCELLED', 'Cancelled at reception desk');
         }}
+      />
+
+      <ShareTelemedicineLinkModal
+        shareState={teleShareState}
+        onClose={() => setTeleShareState(null)}
+        onRetryAutoWhatsApp={handleRetryTeleWhatsapp}
+        retryingAutoWhatsApp={Boolean(teleShareState && teleLaunchingId === teleShareState.appointmentId)}
       />
     </div>
   );

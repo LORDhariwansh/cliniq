@@ -2,11 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
-  ClipboardCopy,
   Clock,
   FileText,
   Plus,
   RefreshCw,
+  Send,
+  Share2,
   ShieldCheck,
   Stethoscope,
   Video,
@@ -14,6 +15,11 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { apiRequest, getLocalTodayIso } from '../../lib/api';
 import { buildTelemedicineJoinUrl, formatCallDuration } from '../../lib/phase6Helpers';
+import { copyTextReliably } from '../../lib/shareUtils';
+import {
+  ShareTelemedicineLinkModal,
+  TelemedicineShareState,
+} from '../../components/telemedicine/ShareTelemedicineLinkModal';
 import { WebRtcVideoRoom } from '../../components/telemedicine/WebRtcVideoRoom';
 import { FormField, INPUT_CONTROL_CLASS } from '../../components/forms/FormField';
 import { PageHeader } from '../../components/shared/PageHeader';
@@ -41,6 +47,9 @@ export const TelemedicineWorkspacePage: React.FC = () => {
   const [selectedApptId, setSelectedApptId] = useState('');
   const [sendWhatsappInvite, setSendWhatsappInvite] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [sharingSessionId, setSharingSessionId] = useState<string | null>(null);
+  const [sendingWaApptId, setSendingWaApptId] = useState<string | null>(null);
+  const [shareModalState, setShareModalState] = useState<TelemedicineShareState | null>(null);
 
   // Live active video call workspace
   const [activeSession, setActiveSession] = useState<any | null>(null);
@@ -75,6 +84,37 @@ export const TelemedicineWorkspacePage: React.FC = () => {
     void loadData();
   }, []);
 
+  const notifyDeliveryOutcome = (
+    roomCode: string,
+    delivery: { status?: string; reason?: string | null } | null | undefined,
+    copied: boolean,
+  ) => {
+    const st = String(delivery?.status || 'MANUAL_ONLY').toUpperCase();
+    if (st === 'SENT') {
+      notify(
+        `Video room ${roomCode} WhatsApp invite sent${copied ? ' & join link copied!' : '!'}`,
+        'success',
+      );
+    } else if (st === 'SKIPPED' || st === 'FAILED' || st === 'NO_PHONE') {
+      notify(
+        `Video room ${roomCode} ready. Auto-WhatsApp ${st.toLowerCase()}: ${delivery?.reason || 'use Share / Open in WhatsApp below.'}`,
+        'warning',
+      );
+    } else if (st === 'QUEUED' || st === 'PENDING' || st === 'PROCESSING') {
+      notify(
+        `Video room ${roomCode} ready & WhatsApp invite queued${copied ? ' (link copied)' : ''}.`,
+        'info',
+      );
+    } else {
+      notify(
+        copied
+          ? `Patient join link copied for ${roomCode}.`
+          : `Patient join link ready for ${roomCode} — tap Share or Copy below.`,
+        'success',
+      );
+    }
+  };
+
   const handleCreateSession = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedApptId) {
@@ -94,14 +134,24 @@ export const TelemedicineWorkspacePage: React.FC = () => {
       const url = created?.raw_join_token
         ? buildTelemedicineJoinUrl(created.raw_join_token, window.location.origin)
         : '';
-      if (url && navigator.clipboard) {
-        await navigator.clipboard.writeText(url).catch(() => {});
-      }
-      notify(
-        `Video room ${created?.room_code} ready${sendWhatsappInvite ? ' & WhatsApp invite queued' : ''}. Join link copied!`,
-        'success',
-      );
+      const copied = url ? await copyTextReliably(url) : false;
+      notifyDeliveryOutcome(created?.room_code || 'Video Room', created?.whatsapp_delivery, copied);
       setCreateOpen(false);
+      if (url) {
+        const apptMatch = appointments.find((a) => a.id === selectedApptId);
+        setShareModalState({
+          appointmentId: selectedApptId,
+          roomCode: created?.room_code || 'Video Room',
+          patientName: created?.patient_name || apptMatch?.patient_name || 'Patient',
+          patientPhone: created?.patient_phone || apptMatch?.patient_phone || null,
+          doctorName: created?.doctor_name || apptMatch?.doctor_name || null,
+          appointmentDate: created?.appointment_date || apptMatch?.appointment_date || null,
+          startTime: created?.start_time || apptMatch?.start_time || null,
+          joinUrl: url,
+          copiedAutomatically: copied,
+          whatsappDelivery: created?.whatsapp_delivery || null,
+        });
+      }
       await loadData();
     } catch (err: any) {
       notify(err?.message || 'Unable to create video room', 'error');
@@ -110,23 +160,91 @@ export const TelemedicineWorkspacePage: React.FC = () => {
     }
   };
 
-  const handleCopyFreshLink = async (session: any) => {
+  const handleShareOrCopyLink = async (session: any, sendWhatsApp = false) => {
+    if (sendWhatsApp) {
+      setSendingWaApptId(session.appointment_id);
+    } else {
+      setSharingSessionId(session.id);
+    }
     try {
       const updated = await apiRequest<any>('/telemedicine/sessions', {
         method: 'POST',
         body: JSON.stringify({
           appointment_id: session.appointment_id,
-          send_whatsapp: false,
+          send_whatsapp: sendWhatsApp,
           app_base_url: window.location.origin,
         }),
       });
-      if (updated?.raw_join_token && navigator.clipboard) {
-        const url = buildTelemedicineJoinUrl(updated.raw_join_token, window.location.origin);
-        await navigator.clipboard.writeText(url);
-        notify(`Fresh patient join URL copied for ${session.room_code}.`, 'success');
+      const url = updated?.raw_join_token
+        ? buildTelemedicineJoinUrl(updated.raw_join_token, window.location.origin)
+        : '';
+      if (!url) {
+        notify('Unable to prepare patient join URL.', 'error');
+        return;
+      }
+      const copied = await copyTextReliably(url);
+      const delivery = sendWhatsApp
+        ? updated?.whatsapp_delivery
+        : session.whatsapp_invite_sent_at
+          ? { status: 'SENT', reason: null }
+          : { status: 'MANUAL_ONLY', reason: null };
+      notifyDeliveryOutcome(session.room_code, delivery, copied);
+      setShareModalState({
+        appointmentId: session.appointment_id,
+        roomCode: session.room_code,
+        patientName: session.patient_name || updated?.patient_name || 'Patient',
+        patientPhone: session.patient_phone || updated?.patient_phone || null,
+        doctorName: session.doctor_name || updated?.doctor_name || null,
+        appointmentDate: session.appointment_date || updated?.appointment_date || null,
+        startTime: session.start_time || updated?.start_time || null,
+        joinUrl: url,
+        copiedAutomatically: copied,
+        whatsappDelivery: delivery,
+      });
+      if (sendWhatsApp) {
+        await loadData();
       }
     } catch (err: any) {
-      notify(err?.message || 'Unable to refresh join link', 'error');
+      notify(err?.message || 'Unable to share patient join link', 'error');
+    } finally {
+      setSharingSessionId(null);
+      setSendingWaApptId(null);
+    }
+  };
+
+  const handleRetryAutoWhatsAppFromModal = async (appointmentId: string) => {
+    setSendingWaApptId(appointmentId);
+    try {
+      const updated = await apiRequest<any>('/telemedicine/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          appointment_id: appointmentId,
+          send_whatsapp: true,
+          app_base_url: window.location.origin,
+        }),
+      });
+      const url = updated?.raw_join_token
+        ? buildTelemedicineJoinUrl(updated.raw_join_token, window.location.origin)
+        : shareModalState?.joinUrl || '';
+      notifyDeliveryOutcome(
+        updated?.room_code || shareModalState?.roomCode || 'Video Room',
+        updated?.whatsapp_delivery,
+        false,
+      );
+      setShareModalState((prev) =>
+        prev
+          ? {
+              ...prev,
+              joinUrl: url,
+              whatsappDelivery: updated?.whatsapp_delivery || prev.whatsappDelivery,
+            }
+          : prev,
+      );
+      await loadData();
+    } catch (err: any) {
+      notify(err?.message || 'Unable to send WhatsApp invite', 'error');
+    } finally {
+      setSendingWaApptId(null);
     }
   };
 
@@ -394,14 +512,26 @@ export const TelemedicineWorkspacePage: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    leftIcon={<ClipboardCopy className="w-3.5 h-3.5" />}
-                    onClick={() => handleCopyFreshLink(s)}
-                  >
-                    Copy Patient Link
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={sharingSessionId === s.id}
+                      leftIcon={<Share2 className="w-3.5 h-3.5" />}
+                      onClick={() => handleShareOrCopyLink(s, false)}
+                    >
+                      Share / Copy Link
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={sendingWaApptId === s.appointment_id}
+                      leftIcon={<Send className="w-3.5 h-3.5 text-emerald-600" />}
+                      onClick={() => handleShareOrCopyLink(s, true)}
+                    >
+                      {s.whatsapp_invite_sent_at ? 'Resend WhatsApp' : 'Send WhatsApp'}
+                    </Button>
+                  </div>
                   <div className="flex items-center gap-2">
                     {isDoctorOrAdmin && (
                       <Button
@@ -471,10 +601,17 @@ export const TelemedicineWorkspacePage: React.FC = () => {
               checked={sendWhatsappInvite}
               onChange={(e) => setSendWhatsappInvite(e.target.checked)}
             />
-            Queue automated WhatsApp video link &amp; consent prompt to patient immediately
+            Send automated WhatsApp video link &amp; consent prompt to patient immediately
           </label>
         </form>
       </Modal>
+
+      <ShareTelemedicineLinkModal
+        shareState={shareModalState}
+        onClose={() => setShareModalState(null)}
+        onRetryAutoWhatsApp={handleRetryAutoWhatsAppFromModal}
+        retryingAutoWhatsApp={Boolean(shareModalState && sendingWaApptId === shareModalState.appointmentId)}
+      />
     </div>
   );
 };

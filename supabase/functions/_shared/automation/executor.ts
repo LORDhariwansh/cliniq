@@ -31,7 +31,7 @@ async function resolveMetaConfig(svc: SupabaseClient, clinicId: string) {
   const [{ data: cfg }, vault] = await Promise.all([
     svc
       .from("whatsapp_ai_configs")
-      .select("whatsapp_phone_number_id, is_active")
+      .select("whatsapp_phone_number_id, whatsapp_enabled")
       .eq("clinic_id", clinicId)
       .eq("is_deleted", false)
       .limit(1)
@@ -40,7 +40,7 @@ async function resolveMetaConfig(svc: SupabaseClient, clinicId: string) {
   ]);
   const phoneId = String(cfg?.whatsapp_phone_number_id || Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "").trim();
   const token = String(vault.whatsapp_access_token || Deno.env.get("WHATSAPP_ACCESS_TOKEN") || "").trim();
-  return { phoneId, token, isActive: cfg?.is_active !== false };
+  return { phoneId, token, isActive: cfg?.whatsapp_enabled !== false };
 }
 
 async function checkPatientConsent(
@@ -49,13 +49,26 @@ async function checkPatientConsent(
   patientId: string | null | undefined,
   phoneE164: string,
 ) {
-  const [{ data: waContact }, patConsentRes] = await Promise.all([
+  const digits = toMetaRecipientDigits(phoneE164);
+  const [{ data: waByPhone }, { data: waByPatient }, patConsentRes] = await Promise.all([
     svc
       .from("whatsapp_contacts")
       .select("id, consent_status, last_inbound_at")
       .eq("clinic_id", clinicId)
-      .eq("phone_number", phoneE164)
+      .in("phone_number", [phoneE164, digits])
+      .order("last_inbound_at", { ascending: false, nullsFirst: false })
+      .limit(1)
       .maybeSingle(),
+    patientId
+      ? svc
+          .from("whatsapp_contacts")
+          .select("id, consent_status, last_inbound_at")
+          .eq("clinic_id", clinicId)
+          .eq("patient_id", patientId)
+          .order("last_inbound_at", { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
     patientId
       ? svc
           .from("patient_communication_consents")
@@ -67,8 +80,11 @@ async function checkPatientConsent(
       : Promise.resolve({ data: null }),
   ]);
 
+  const waContact = waByPhone ?? waByPatient ?? null;
+
   const optedOut =
-    waContact?.consent_status === "OPTED_OUT" ||
+    waByPhone?.consent_status === "OPTED_OUT" ||
+    waByPatient?.consent_status === "OPTED_OUT" ||
     (patConsentRes?.data !== null && patConsentRes?.data?.whatsapp_opt_in === false);
 
   const lastInboundMs = waContact?.last_inbound_at ? Date.parse(String(waContact.last_inbound_at)) : 0;
@@ -243,15 +259,51 @@ export async function executePendingAutomationJobs(
   svc: SupabaseClient,
   scopedClinicId: string | null,
   appBaseUrl: string,
+  priorityJobId: string | null = null,
+  onlyPriorityJob = false,
 ): Promise<AutomationExecutionSummary> {
-  const { data: jobs, error: claimErr } = await svc.rpc("claim_due_automation_jobs", {
-    p_limit: 25,
-    p_clinic_id: scopedClinicId,
-  });
+  const claimedJobs: any[] = [];
 
-  if (claimErr || !Array.isArray(jobs) || jobs.length === 0) {
+  if (priorityJobId) {
+    let priorityQuery = svc
+      .from("automation_jobs")
+      .update({
+        status: "PROCESSING",
+        started_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", priorityJobId)
+      .in("status", ["PENDING", "FAILED"])
+      .eq("is_deleted", false);
+    if (scopedClinicId) {
+      priorityQuery = priorityQuery.eq("clinic_id", scopedClinicId);
+    }
+    const { data: priorityJob } = await priorityQuery.select("*").maybeSingle();
+    if (priorityJob) {
+      claimedJobs.push(priorityJob);
+    }
+  }
+
+  if (!onlyPriorityJob) {
+    const { data: jobs, error: claimErr } = await svc.rpc("claim_due_automation_jobs", {
+      p_limit: 25,
+      p_clinic_id: scopedClinicId,
+    });
+    if (!claimErr && Array.isArray(jobs)) {
+      const seen = new Set(claimedJobs.map((j) => String(j.id)));
+      for (const j of jobs) {
+        if (!seen.has(String(j.id))) {
+          claimedJobs.push(j);
+        }
+      }
+    }
+  }
+
+  if (claimedJobs.length === 0) {
     return { claimed: 0, completed: 0, skipped: 0, failed_retrying: 0, dead_lettered: 0 };
   }
+
+  const jobs = claimedJobs;
 
   let completed = 0;
   let skipped = 0;
@@ -720,6 +772,13 @@ export async function executePendingAutomationJobs(
 
       const sent = await sendMetaGraphPayload(meta.phoneId, meta.token, metaPayload);
       if (sent.ok) {
+        if (job.action_type === "TELEMEDICINE_LINK" && job.entity_id) {
+          await svc
+            .from("telemedicine_sessions")
+            .update({ whatsapp_invite_sent_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+            .eq("id", job.entity_id)
+            .eq("clinic_id", job.clinic_id);
+        }
         await logWhatsAppDispatchAudit(svc, job, recipientE164, sent.wamid, messageText, shouldUseTemplate ? "TEMPLATE" : "TEXT", true, null);
         await markCompleted(svc, job.id, "SENT", { ...extraMeta, recipient: redactPhone(recipientE164) }, sent.wamid);
         completed++;

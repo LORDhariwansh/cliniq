@@ -291,14 +291,64 @@ export async function routeSupabasePhase6Request(
 
   if (path === '/telemedicine/sessions' && method === 'POST') {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const appBaseUrl = bodyObj?.app_base_url || origin;
     const { data, error } = await client.rpc('create_telemedicine_session_atomic', {
       p_payload: {
         ...bodyObj,
-        app_base_url: bodyObj?.app_base_url || origin,
+        app_base_url: appBaseUrl,
       },
     });
     if (error) throw wrapPhase6Error(error);
-    return { handled: true, data };
+
+    let whatsappDelivery: { status: string; reason: string | null } = {
+      status: 'MANUAL_ONLY',
+      reason: null,
+    };
+
+    if (bodyObj?.send_whatsapp) {
+      if (data?.has_patient_phone === false) {
+        whatsappDelivery = {
+          status: 'NO_PHONE',
+          reason: 'No valid patient phone number on file.',
+        };
+      } else if (data?.automation_job_id) {
+        try {
+          await callPhase6Edge(client, 'reminder-worker', {
+            action: 'process_automation_job',
+            automation_job_id: data.automation_job_id,
+            app_base_url: appBaseUrl,
+          });
+          const { data: jobRow } = await client
+            .from('automation_jobs')
+            .select('status, last_error')
+            .eq('id', data.automation_job_id)
+            .maybeSingle();
+          const st = String(jobRow?.status || 'QUEUED').toUpperCase();
+          whatsappDelivery = {
+            status: st,
+            reason: jobRow?.last_error || null,
+          };
+        } catch (workerErr: any) {
+          whatsappDelivery = {
+            status: 'QUEUED',
+            reason: workerErr?.message || 'Queued for background retry.',
+          };
+        }
+      } else {
+        whatsappDelivery = {
+          status: 'QUEUED',
+          reason: null,
+        };
+      }
+    }
+
+    return {
+      handled: true,
+      data: {
+        ...(data || {}),
+        whatsapp_delivery: whatsappDelivery,
+      },
+    };
   }
 
   const teleStatusMatch = path.match(/^\/telemedicine\/sessions\/([0-9a-f-]+)\/status$/i);

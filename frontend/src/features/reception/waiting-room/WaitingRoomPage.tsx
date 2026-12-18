@@ -3,15 +3,24 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Bell,
   CheckCircle2,
+  ClipboardCopy,
   Clock,
   Link2,
+  MessageCircle,
   Receipt,
   RefreshCw,
+  Share2,
   SkipForward,
   Stethoscope,
   UserPlus,
 } from 'lucide-react';
 import { apiRequest } from '../../../lib/api';
+import {
+  buildWhatsAppShareUrl,
+  canUseNativeShare,
+  copyTextReliably,
+  shareViaNativeSheet,
+} from '../../../lib/shareUtils';
 import { AppointmentCard } from '../../../components/shared/AppointmentCard';
 import { FilterPanel } from '../../../components/shared/FilterPanel';
 import { PageHeader } from '../../../components/shared/PageHeader';
@@ -81,6 +90,7 @@ export const WaitingRoomPage: React.FC = () => {
   const [statusTab, setStatusTab] = useState<'ALL' | 'SCHEDULED' | 'WAITING' | 'IN_CONSULTATION' | 'COMPLETED' | 'SKIPPED'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [checkinShare, setCheckinShare] = useState<{ patientName: string; patientPhone?: string; url: string } | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<QueueRow | null>(null);
 
   const [walkinOpen, setWalkinOpen] = useState(false);
@@ -141,10 +151,17 @@ export const WaitingRoomPage: React.FC = () => {
         method: 'POST',
       });
       if (res?.checkin_url) {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(res.checkin_url).catch(() => null);
+        const copied = await copyTextReliably(res.checkin_url);
+        if (copied) {
+          notify(`Digital Check-In link copied for ${row.patient_name}`, 'success');
+        } else {
+          notify(`Digital Check-In link ready for ${row.patient_name}`, 'info');
         }
-        notify(`Digital Check-In link copied for ${row.patient_name}`, 'success');
+        setCheckinShare({
+          patientName: row.patient_name,
+          patientPhone: row.patient_phone,
+          url: res.checkin_url,
+        });
       }
     } catch (err: any) {
       notify(err?.message || 'Unable to create digital check-in link', 'error');
@@ -547,6 +564,74 @@ export const WaitingRoomPage: React.FC = () => {
           await handleStatusUpdate(target, 'NO_SHOW', `${target.patient_name} marked as No Show`);
         }}
       />
+
+      <Modal
+        isOpen={Boolean(checkinShare)}
+        onClose={() => setCheckinShare(null)}
+        title={`Share Check-In Link — ${checkinShare?.patientName || 'Patient'}`}
+        size="md"
+        footer={
+          <Button variant="outline" onClick={() => setCheckinShare(null)}>
+            Done
+          </Button>
+        }
+      >
+        {checkinShare && (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={checkinShare.url}
+                onFocus={(e) => e.currentTarget.select()}
+                className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-mono text-[11px] text-slate-800 select-all"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                leftIcon={<ClipboardCopy className="w-3.5 h-3.5" />}
+                onClick={async () => {
+                  const ok = await copyTextReliably(checkinShare.url);
+                  notify(ok ? 'Check-in link copied.' : 'Select and copy the link manually.', ok ? 'success' : 'warning');
+                }}
+              >
+                Copy
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {canUseNativeShare() && (
+                <Button
+                  type="button"
+                  size="sm"
+                  leftIcon={<Share2 className="w-3.5 h-3.5" />}
+                  onClick={() =>
+                    void shareViaNativeSheet({
+                      title: 'Digital Check-In Link',
+                      text: `Hello ${checkinShare.patientName}, check in online before arriving: ${checkinShare.url}`,
+                      url: checkinShare.url,
+                    })
+                  }
+                >
+                  Share via Apps...
+                </Button>
+              )}
+              <a
+                href={buildWhatsAppShareUrl(
+                  checkinShare.patientPhone,
+                  `Hello ${checkinShare.patientName}, check in online before arriving at the clinic: ${checkinShare.url}`,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                Open in WhatsApp
+              </a>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

@@ -65,6 +65,28 @@ serve(async (req: Request) => {
     return jsonResponse(jobRes, 200, req);
   }
 
+  const appBaseUrl =
+    String(reqBody?.app_base_url || req.headers.get("origin") || Deno.env.get("APP_PUBLIC_URL") || "https://cliniq-ai.vercel.app").trim();
+  const priorityAutomationJobId = reqBody?.automation_job_id ? String(reqBody.automation_job_id).trim() : null;
+
+  if (reqBody?.action === "process_automation_job" && priorityAutomationJobId) {
+    const fastSummary = await executePendingAutomationJobs(
+      svc,
+      scopedClinicId,
+      appBaseUrl,
+      priorityAutomationJobId,
+      true,
+    );
+    return jsonResponse(
+      {
+        ok: true,
+        automation_jobs: fastSummary,
+      },
+      200,
+      req,
+    );
+  }
+
   const aiSweep = await sweepPendingAiJobs(svc, scopedClinicId, 15);
 
   const { data: sweepRes, error: sweepErr } = await svc.rpc("run_scheduled_automation_sweeps");
@@ -78,9 +100,12 @@ serve(async (req: Request) => {
     console.warn("[reminder-worker] enqueue_due_reminders warning:", enqErr.message);
   }
 
-  const appBaseUrl =
-    String(reqBody?.app_base_url || req.headers.get("origin") || Deno.env.get("APP_PUBLIC_URL") || "https://cliniq-ai.vercel.app").trim();
-  const automationSummary = await executePendingAutomationJobs(svc, scopedClinicId, appBaseUrl);
+  const automationSummary = await executePendingAutomationJobs(
+    svc,
+    scopedClinicId,
+    appBaseUrl,
+    priorityAutomationJobId,
+  );
 
   const nowIso = new Date().toISOString();
   let query = svc

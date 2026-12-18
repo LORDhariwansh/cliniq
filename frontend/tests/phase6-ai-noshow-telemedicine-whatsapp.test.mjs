@@ -9,6 +9,11 @@ import {
   formatCallDuration,
   redactPhiForClinicalAi,
 } from '../src/lib/phase6Helpers.ts';
+import {
+  buildTelemedicineShareMessage,
+  buildWhatsAppShareUrl,
+  normalizeWhatsAppDigits,
+} from '../src/lib/shareUtils.ts';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -159,4 +164,42 @@ test('Frontend wires Phase 6 router, AI Scribe, No-Show badges, WebRTC Telemedic
   assert.match(app, /path="\/telemedicine\/join\/:token"/);
   assert.match(app, /path="telemedicine"/);
   assert.match(portalPage, /portal_prepare_telemedicine_join/);
+});
+
+test('Migration 0029, executor, and shareUtils fix patient_communication_consents consent upsert & reliable link sharing', () => {
+  const mig29 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/202612180029_cliniq_fix_telemedicine_consent_and_sharing.sql'),
+    'utf8',
+  );
+  const exec = fs.readFileSync(path.join(REPO_ROOT, 'supabase/functions/_shared/automation/executor.ts'), 'utf8');
+  const p6Routes = fs.readFileSync(path.join(REPO_ROOT, 'frontend/src/lib/supabasePhase6Routes.ts'), 'utf8');
+
+  assert.match(mig29, /CREATE TABLE IF NOT EXISTS public\.telemedicine_join_tokens/);
+  assert.match(mig29, /ALTER TABLE public\.telemedicine_join_tokens ENABLE ROW LEVEL SECURITY/);
+  assert.doesNotMatch(mig29, /INSERT INTO public\.patient_communication_consents[^;]*consented_at/);
+  assert.match(mig29, /opt_in_timestamp/);
+  assert.match(mig29, /ON CONFLICT \(clinic_id, patient_id\) WHERE is_deleted = false DO UPDATE/);
+  assert.match(mig29, /REVOKE ALL ON FUNCTION public\.create_telemedicine_session_atomic\(JSONB\) FROM PUBLIC, anon/);
+  assert.match(mig29, /REVOKE ALL ON FUNCTION public\.record_telemedicine_patient_consent_service\(TEXT, BOOLEAN, TEXT\) FROM PUBLIC, anon, authenticated/);
+
+  assert.doesNotMatch(exec, /whatsapp_phone_number_id,\s*is_active/);
+  assert.match(exec, /whatsapp_phone_number_id,\s*whatsapp_enabled/);
+  assert.match(exec, /priorityJobId/);
+  assert.match(p6Routes, /process_automation_job/);
+  assert.match(p6Routes, /whatsapp_delivery/);
+
+  assert.equal(normalizeWhatsAppDigits('07804877448'), '917804877448');
+  assert.equal(normalizeWhatsAppDigits('+91 62669-54408'), '916266954408');
+  const msg = buildTelemedicineShareMessage({
+    patientName: 'Anvesha Yadav',
+    doctorName: 'Dr. Sarah Jenkins',
+    roomCode: 'TM-2026-0003',
+    appointmentDate: '2026-12-19',
+    startTime: '09:30:00',
+    joinUrl: 'https://cliniq.app/telemedicine/join/tok123',
+  });
+  assert.match(msg, /TM-2026-0003/);
+  assert.match(msg, /09:30/);
+  const waUrl = buildWhatsAppShareUrl('+91 6266954408', msg);
+  assert.ok(waUrl.startsWith('https://wa.me/916266954408?text='));
 });
