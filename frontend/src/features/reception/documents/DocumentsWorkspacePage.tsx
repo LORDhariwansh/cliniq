@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Download, FileCheck, Printer, Upload } from 'lucide-react';
+import { Camera, Download, FileCheck, FileText, Printer, ScanText, Upload } from 'lucide-react';
 import { apiRequest, openAuthenticatedFile } from '../../../lib/api';
-import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
+import { DocumentScannerModal } from '../../../components/documents/DocumentScannerModal';
 import { FilterPanel } from '../../../components/shared/FilterPanel';
 import { PageHeader } from '../../../components/shared/PageHeader';
 import { SearchBar } from '../../../components/shared/SearchBar';
@@ -26,6 +26,9 @@ interface AttachmentRow {
   file_size_bytes: number;
   category: string;
   notes?: string;
+  extracted_text?: string;
+  ocr_confidence?: number;
+  scan_source?: string;
   is_consent_signed: boolean;
   created_at: string;
 }
@@ -45,11 +48,8 @@ export const DocumentsWorkspacePage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isUploadOpen, setIsUploadOpen] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [uploadCategory, setUploadCategory] = useState('Lab_Report');
-  const [uploadNotes, setUploadNotes] = useState('');
-  const [isConsentSigned, setIsConsentSigned] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
+  const [scanInitialMode, setScanInitialMode] = useState<'UPLOAD' | 'CAMERA'>('UPLOAD');
+  const [ocrPreviewDoc, setOcrPreviewDoc] = useState<AttachmentRow | null>(null);
 
   const loadPatients = async () => {
     try {
@@ -92,34 +92,13 @@ export const DocumentsWorkspacePage: React.FC = () => {
     if (selectedPatientId) void loadAttachments(selectedPatientId);
   }, [selectedPatientId]);
 
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedPatientId || !selectedFile) {
-      notify('Select a patient and document file before uploading.', 'warning');
+  const openScanner = (mode: 'UPLOAD' | 'CAMERA') => {
+    if (!selectedPatientId) {
+      notify('Select a patient first before scanning a document.', 'warning');
       return;
     }
-    setIsUploading(true);
-    try {
-      const fd = new FormData();
-      fd.append('file', selectedFile);
-      fd.append('category', uploadCategory);
-      fd.append('notes', uploadNotes);
-      fd.append('is_consent_signed', isConsentSigned ? 'true' : 'false');
-      await apiRequest(`/patients/${selectedPatientId}/attachments`, {
-        method: 'POST',
-        body: fd,
-      });
-      notify('Document encrypted and stored in private clinic bucket', 'success');
-      setIsUploadOpen(false);
-      setSelectedFile(null);
-      setUploadNotes('');
-      setIsConsentSigned(false);
-      await loadAttachments(selectedPatientId);
-    } catch (err: any) {
-      notify(err?.message || 'Document upload failed', 'error');
-    } finally {
-      setIsUploading(false);
-    }
+    setScanInitialMode(mode);
+    setIsUploadOpen(true);
   };
 
   const filtered = useMemo(() => {
@@ -130,7 +109,8 @@ export const DocumentsWorkspacePage: React.FC = () => {
       return (
         doc.file_name.toLowerCase().includes(q) ||
         doc.category.toLowerCase().includes(q) ||
-        (doc.notes || '').toLowerCase().includes(q)
+        (doc.notes || '').toLowerCase().includes(q) ||
+        (doc.extracted_text || '').toLowerCase().includes(q)
       );
     });
   }, [attachments, categoryFilter, searchQuery]);
@@ -138,11 +118,30 @@ export const DocumentsWorkspacePage: React.FC = () => {
   const columns: DataColumn<AttachmentRow>[] = [
     {
       key: 'name',
-      header: 'Document Name',
+      header: 'Document & OCR Index',
       render: (doc) => (
         <div>
-          <p className="font-bold text-slate-900">{doc.file_name}</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <p className="font-bold text-slate-900">{doc.file_name}</p>
+            {doc.scan_source === 'CAMERA_SCAN' && (
+              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-bold">
+                Camera Scan
+              </span>
+            )}
+            {doc.extracted_text && (
+              <button
+                type="button"
+                onClick={() => setOcrPreviewDoc(doc)}
+                className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold inline-flex items-center gap-1 hover:bg-blue-100"
+              >
+                <ScanText className="w-3 h-3" /> OCR Text
+              </button>
+            )}
+          </div>
           {doc.notes && <p className="text-[11px] text-slate-500 mt-0.5">{doc.notes}</p>}
+          {doc.extracted_text && (
+            <p className="text-[11px] text-slate-500 italic mt-0.5 line-clamp-1">{doc.extracted_text}</p>
+          )}
         </div>
       ),
     },
@@ -199,11 +198,16 @@ export const DocumentsWorkspacePage: React.FC = () => {
     <div className="max-w-7xl mx-auto space-y-6 pb-10">
       <PageHeader
         breadcrumbs={[{ label: 'Documents' }]}
-        title="Patient Documents"
-        description="Search, upload, download, and print signed consent forms, intake records, and external reports."
+        title="Patient Documents & Scanned Records"
+        description="Capture documents via camera, crop/rotate scans, extract text on-device via OCR, and search encrypted records."
+        secondaryActions={
+          <Button variant="outline" leftIcon={<Camera className="w-4 h-4 text-teal-600" />} onClick={() => openScanner('CAMERA')}>
+            Scan with Camera
+          </Button>
+        }
         primaryAction={
-          <Button leftIcon={<Upload className="w-4 h-4" />} onClick={() => setIsUploadOpen(true)}>
-            Upload Document
+          <Button leftIcon={<Upload className="w-4 h-4" />} onClick={() => openScanner('UPLOAD')}>
+            Upload / OCR Scan
           </Button>
         }
       />
@@ -213,8 +217,8 @@ export const DocumentsWorkspacePage: React.FC = () => {
           <SearchBar
             value={searchQuery}
             onChange={setSearchQuery}
-            placeholder="Search documents..."
-            className="w-64"
+            placeholder="Search filename, category, or OCR text..."
+            className="w-72"
           />
         }
       >
@@ -239,7 +243,8 @@ export const DocumentsWorkspacePage: React.FC = () => {
           <option value="Lab_Report">Lab Report</option>
           <option value="Signed_Consent">Signed Consent</option>
           <option value="Referral">Referral Letter</option>
-          <option value="ID_Proof">ID Proof</option>
+          <option value="Prescription_External">External Prescription</option>
+          <option value="ID_Proof">ID / Insurance Card</option>
           <option value="OTHER">Other</option>
         </select>
       </FilterPanel>
@@ -252,65 +257,30 @@ export const DocumentsWorkspacePage: React.FC = () => {
         error={error}
         onRetry={() => loadAttachments(selectedPatientId)}
         emptyTitle="No documents found for this patient"
-        emptyDescription="Upload PDFs or scanned intake forms cleanly into private clinic storage."
-        emptyAction={<Button onClick={() => setIsUploadOpen(true)}>Upload First Document</Button>}
+        emptyDescription="Upload PDFs or capture paper forms cleanly using the Camera & OCR Scanner."
+        emptyAction={<Button onClick={() => openScanner('CAMERA')}>Scan First Document</Button>}
+      />
+
+      <DocumentScannerModal
+        isOpen={isUploadOpen}
+        onClose={() => setIsUploadOpen(false)}
+        patientId={selectedPatientId}
+        initialMode={scanInitialMode}
+        onSaved={() => loadAttachments(selectedPatientId)}
       />
 
       <Modal
-        isOpen={isUploadOpen}
-        onClose={() => setIsUploadOpen(false)}
-        title="Upload Patient Document"
-        subtitle="Stored securely inside clinic-scoped private Storage."
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setIsUploadOpen(false)}>Cancel</Button>
-            <Button type="submit" form="doc-upload-form" loading={isUploading}>
-              Upload File
-            </Button>
-          </>
-        }
+        isOpen={Boolean(ocrPreviewDoc)}
+        onClose={() => setOcrPreviewDoc(null)}
+        title={`Extracted OCR Text — ${ocrPreviewDoc?.file_name || ''}`}
+        subtitle={ocrPreviewDoc?.ocr_confidence ? `On-device OCR confidence: ${ocrPreviewDoc.ocr_confidence}%` : 'Extracted searchable text'}
+        size="md"
+        footer={<Button onClick={() => setOcrPreviewDoc(null)}>Close</Button>}
       >
-        <form id="doc-upload-form" onSubmit={handleUpload} className="space-y-4">
-          <FormField label="Select File (PDF, JPG, PNG)" required>
-            <input
-              type="file"
-              required
-              accept=".pdf,image/*"
-              onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-              className="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700"
-            />
-          </FormField>
-          <FormField label="Category">
-            <select
-              value={uploadCategory}
-              onChange={(e) => setUploadCategory(e.target.value)}
-              className={INPUT_CONTROL_CLASS}
-            >
-              <option value="Lab_Report">Lab Report</option>
-              <option value="Signed_Consent">Signed Consent</option>
-              <option value="Referral">Referral Letter</option>
-              <option value="ID_Proof">ID Proof</option>
-              <option value="OTHER">Other</option>
-            </select>
-          </FormField>
-          <FormField label="Notes">
-            <input
-              type="text"
-              value={uploadNotes}
-              onChange={(e) => setUploadNotes(e.target.value)}
-              placeholder="Optional front-desk note..."
-              className={INPUT_CONTROL_CLASS}
-            />
-          </FormField>
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={isConsentSigned}
-              onChange={(e) => setIsConsentSigned(e.target.checked)}
-            />
-            <span>Patient consent signature verified on document</span>
-          </label>
-        </form>
+        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-slate-800 whitespace-pre-wrap max-h-96 overflow-y-auto flex items-start gap-2">
+          <FileText className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
+          <span>{ocrPreviewDoc?.extracted_text || 'No text extracted.'}</span>
+        </div>
       </Modal>
     </div>
   );

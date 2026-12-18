@@ -20,8 +20,20 @@ import {
   Search,
   ExternalLink,
   Send,
+  AlertTriangle,
 } from 'lucide-react';
 import { apiRequest, openAuthenticatedFile } from '../lib/api';
+import {
+  AllergyRecordInput,
+  PRESCRIPTION_LANGUAGE_LABELS,
+  PrescriptionLanguage,
+  detectAllergyConflicts,
+  normalizeRxLanguage,
+} from '../lib/prescriptionTranslations';
+import {
+  PrescriptionTemplatesModal,
+  RxTemplateRecord,
+} from '../components/emr/PrescriptionTemplatesModal';
 
 interface PatientOption {
   id: string;
@@ -89,6 +101,15 @@ export const PrescriptionsPage: React.FC = () => {
 
   const [quickMedicines, setQuickMedicines] = useState<QuickMedicine[]>([]);
   const [pastPrescriptions, setPastPrescriptions] = useState<PrescriptionRecord[]>([]);
+  const [patientKnownAllergies, setPatientKnownAllergies] = useState<string>('');
+  const [patientStructuredAllergies, setPatientStructuredAllergies] = useState<AllergyRecordInput[]>([]);
+  const [rxLanguage, setRxLanguage] = useState<PrescriptionLanguage>('en');
+  const [rxPaperFormat, setRxPaperFormat] = useState<'A4' | 'A5'>('A4');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [customHeader, setCustomHeader] = useState('');
+  const [customFooter, setCustomFooter] = useState('');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [templateDraft, setTemplateDraft] = useState<Partial<RxTemplateRecord> | null>(null);
 
   // Prescription Form
   const [prescriptionDate, setPrescriptionDate] = useState<string>(
@@ -154,16 +175,32 @@ export const PrescriptionsPage: React.FC = () => {
       const match = patients.find((p) => p.id === selectedPatientId);
       if (match) setSelectedPatient(match);
       fetchPastPrescriptions(selectedPatientId);
+      apiRequest<any>(`/patients/${selectedPatientId}`)
+        .then((pt) => {
+          setPatientKnownAllergies(pt?.medical_history?.known_allergies || '');
+          setPatientStructuredAllergies(Array.isArray(pt?.allergies_list) ? pt.allergies_list : []);
+        })
+        .catch(() => {
+          setPatientKnownAllergies('');
+          setPatientStructuredAllergies([]);
+        });
     }
   }, [selectedPatientId, patients]);
 
   const loadPrerequisites = async () => {
     try {
-      const [ptsData, docsData, qm] = await Promise.all([
+      const [ptsData, docsData, qm, clinicCfg] = await Promise.all([
         apiRequest<any[]>('/patients'),
         apiRequest<any[]>('/clinic/doctors'),
         apiRequest<QuickMedicine[]>('/prescriptions/quick-medicines'),
+        apiRequest<any>('/clinic/settings').catch(() => ({})),
       ]);
+      if (clinicCfg?.default_prescription_language) {
+        setRxLanguage(normalizeRxLanguage(clinicCfg.default_prescription_language));
+      }
+      if (clinicCfg?.print_format) {
+        setRxPaperFormat(String(clinicCfg.print_format).toUpperCase() === 'A5' ? 'A5' : 'A4');
+      }
 
       const mappedPts: PatientOption[] = ptsData.map((p: any) => ({
         id: p.id,
@@ -258,6 +295,14 @@ export const PrescriptionsPage: React.FC = () => {
       return;
     }
 
+    const conflicts = detectAllergyConflicts(items, patientKnownAllergies, patientStructuredAllergies);
+    if (conflicts.length > 0) {
+      const ok = window.confirm(
+        `ALLERGY ALERT: ${conflicts.map((c) => `${c.medicineName} matches ${c.matchedAllergen} (${c.severity})`).join('; ')}.\n\nContinue saving prescription?`,
+      );
+      if (!ok) return;
+    }
+
     setIsSubmitting(true);
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -271,6 +316,11 @@ export const PrescriptionsPage: React.FC = () => {
       general_advice: generalAdvice,
       investigations_advised: investigationsAdvised || null,
       follow_up_days: parseInt(followUpDays || '14'),
+      language: rxLanguage,
+      paper_format: rxPaperFormat,
+      template_id: selectedTemplateId,
+      custom_header: customHeader.trim() || null,
+      custom_footer: customFooter.trim() || null,
       items: items,
     };
 
@@ -310,8 +360,25 @@ export const PrescriptionsPage: React.FC = () => {
     }
   };
 
+  const allergyConflicts = detectAllergyConflicts(items, patientKnownAllergies, patientStructuredAllergies);
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {allergyConflicts.length > 0 && (
+        <div className="p-4 bg-rose-50 border-2 border-rose-300 text-rose-900 rounded-2xl text-xs font-bold flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 flex-shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="uppercase tracking-wider text-[11px] font-extrabold text-rose-700">
+              Allergy Warning for {selectedPatient?.first_name || 'Selected Patient'} ({allergyConflicts.length})
+            </p>
+            {allergyConflicts.map((c, idx) => (
+              <p key={idx}>
+                • <strong>{c.medicineName}</strong> conflicts with allergen <strong>{c.matchedAllergen}</strong> [{c.severity}] — {c.reason}
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Notifications */}
       {successMessage && (
         <div className="p-4 bg-green-50 border border-green-200 text-green-800 rounded-2xl flex items-center justify-between text-xs font-semibold shadow-xs animate-fadeIn">
@@ -393,14 +460,48 @@ export const PrescriptionsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Quick Formulary Chips Strip */}
-      <div className="bg-white p-4 rounded-2xl border border-[#E8ECF4] shadow-card">
-        <div className="flex items-center gap-2 mb-2.5">
-          <Pill className="w-4 h-4 text-orange-600" />
-          <span className="text-xs font-bold text-[#20243A] uppercase tracking-wider">
-            Quick Dermatology Formulary
-          </span>
-          <span className="text-[11px] text-slate-400">(Click to populate medication builder)</span>
+      {/* Quick Formulary Chips & Custom Templates Strip */}
+      <div className="bg-white p-4 rounded-2xl border border-[#E8ECF4] shadow-card space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Pill className="w-4 h-4 text-orange-600" />
+            <span className="text-xs font-bold text-[#20243A] uppercase tracking-wider">
+              Quick Dermatology Formulary
+            </span>
+            <span className="text-[11px] text-slate-400">(Click to populate medication builder)</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTemplateDraft({
+                  name: diagnosisSummary ? `${diagnosisSummary} Protocol` : '',
+                  specialty: 'Dermatology',
+                  diagnosis: diagnosisSummary,
+                  advice: generalAdvice,
+                  investigations_advised: investigationsAdvised,
+                  default_language: rxLanguage,
+                  paper_format: rxPaperFormat,
+                  follow_up_days: parseInt(followUpDays || '14', 10),
+                  items,
+                });
+                setTemplatesModalOpen(true);
+              }}
+              className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+            >
+              Save Current as Template
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTemplateDraft(null);
+                setTemplatesModalOpen(true);
+              }}
+              className="px-3 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-xs font-bold"
+            >
+              Load / Manage Templates
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto pb-1 custom-scrollbar">
@@ -614,6 +715,32 @@ export const PrescriptionsPage: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
+                <label className="block font-bold text-slate-700 mb-1">Prescription Print Language</label>
+                <select
+                  value={rxLanguage}
+                  onChange={(e) => setRxLanguage(normalizeRxLanguage(e.target.value))}
+                  className="w-full bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl p-2.5 text-[#20243A] font-semibold"
+                >
+                  {Object.entries(PRESCRIPTION_LANGUAGE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Paper Format</label>
+                <select
+                  value={rxPaperFormat}
+                  onChange={(e) => setRxPaperFormat(e.target.value === 'A5' ? 'A5' : 'A4')}
+                  className="w-full bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl p-2.5 text-[#20243A] font-semibold"
+                >
+                  <option value="A4">A4 Standard</option>
+                  <option value="A5">A5 Half-Sheet</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
                 <label className="block font-bold text-slate-700 mb-1">Follow-up Timeline</label>
                 <select
                   value={followUpDays}
@@ -751,6 +878,39 @@ export const PrescriptionsPage: React.FC = () => {
           </div>
         </div>
       </form>
+
+      <PrescriptionTemplatesModal
+        isOpen={templatesModalOpen}
+        onClose={() => {
+          setTemplatesModalOpen(false);
+          setTemplateDraft(null);
+        }}
+        initialDraftFromConsult={templateDraft}
+        onApplyTemplate={(tpl) => {
+          if (tpl.diagnosis) setDiagnosisSummary(tpl.diagnosis);
+          if (tpl.advice) setGeneralAdvice(tpl.advice);
+          if (tpl.investigations_advised) setInvestigationsAdvised(tpl.investigations_advised);
+          if (tpl.default_language) setRxLanguage(normalizeRxLanguage(tpl.default_language));
+          if (tpl.paper_format) setRxPaperFormat(String(tpl.paper_format).toUpperCase() === 'A5' ? 'A5' : 'A4');
+          if (tpl.follow_up_days !== undefined) setFollowUpDays(String(tpl.follow_up_days || 14));
+          setCustomHeader(tpl.custom_header || '');
+          setCustomFooter(tpl.custom_footer || '');
+          setSelectedTemplateId(tpl.is_builtin_fallback ? null : tpl.id);
+          setItems(
+            (tpl.items || []).map((m) => ({
+              medicine_name: m.medicine_name || '',
+              brand_name: m.medicine_name || '',
+              dosage_form: m.dosage_form || 'Gel',
+              strength: m.strength || 'Standard',
+              frequency: m.frequency || 'Once Daily',
+              timing: m.timing || 'After meals',
+              duration: m.duration || '14 Days',
+              quantity: m.quantity || '1 Unit',
+              instructions: m.instructions || '',
+            })),
+          );
+        }}
+      />
     </div>
   );
 };

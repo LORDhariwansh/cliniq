@@ -6,8 +6,24 @@ import {
   jsonResponse,
 } from "../_shared/security.ts";
 
-const VALID_STAFF_ROLES = new Set(["ADMIN", "DOCTOR", "RECEPTIONIST", "PHARMACIST"]);
+const VALID_STAFF_ROLES = new Set(["ADMIN", "DOCTOR", "RECEPTIONIST", "PHARMACIST", "ACCOUNTANT"]);
 const DOCTOR_ASSIGNABLE_ROLES = new Set(["RECEPTIONIST", "PHARMACIST"]);
+
+async function isClinicRoleAllowed(
+  svc: ReturnType<typeof createServiceClient>,
+  clinicId: string,
+  roleName: string,
+): Promise<boolean> {
+  if (VALID_STAFF_ROLES.has(roleName)) return true;
+  const { data } = await svc
+    .from("roles")
+    .select("id")
+    .eq("clinic_id", clinicId)
+    .ilike("name", roleName)
+    .eq("is_deleted", false)
+    .maybeSingle();
+  return Boolean(data?.id);
+}
 
 async function authenticateAdminOrVendorCaller(req: Request, svc: ReturnType<typeof createServiceClient>) {
   // Check Clinic Staff first (ADMIN or DOCTOR)
@@ -122,12 +138,13 @@ serve(async (req: Request) => {
     }
 
     if (body?.role !== undefined) {
-      const nextRole = String(body.role).toUpperCase();
-      if (!VALID_STAFF_ROLES.has(nextRole)) {
-        return jsonResponse({ error: "Invalid staff role" }, 400, req);
+      const nextRole = String(body.role).toUpperCase().trim();
+      const roleAllowed = await isClinicRoleAllowed(svc, targetUser.clinic_id, nextRole);
+      if (!roleAllowed) {
+        return jsonResponse({ error: `Invalid or unregistered staff role: ${nextRole}` }, 400, req);
       }
       if (caller.isDoctorOnly && !DOCTOR_ASSIGNABLE_ROLES.has(nextRole)) {
-        return jsonResponse({ error: "Doctors cannot grant ADMIN or DOCTOR privileges" }, 403, req);
+        return jsonResponse({ error: "Doctors cannot grant ADMIN, DOCTOR, ACCOUNTANT, or custom privileges" }, 403, req);
       }
       let { data: roleRow } = await svc
         .from("roles")
@@ -193,7 +210,7 @@ serve(async (req: Request) => {
     if (fullName.length < 2) {
       return jsonResponse({ error: "Full name is required" }, 400, req);
     }
-    if (!VALID_STAFF_ROLES.has(roleName)) {
+    if (!(await isClinicRoleAllowed(svc, targetClinicId, roleName))) {
       return jsonResponse({ error: `Unsupported role: ${roleName}` }, 400, req);
     }
     // Privilege escalation guard: Doctors can only onboard Receptionists/Pharmacists; superuser cannot be set via API

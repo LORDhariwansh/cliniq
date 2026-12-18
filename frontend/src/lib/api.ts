@@ -1,5 +1,11 @@
 import { isSupabaseReady, hydrateRuntimeSupabaseConfig } from './supabase';
 import { routeSupabaseRequest, routeOpenAuthenticatedFile } from './supabaseRouter';
+import {
+  classifyOfflineQueueableMutation,
+  generateClientIdempotencyKey,
+  isOfflineReadableEndpoint,
+} from './phase7Helpers';
+import { enqueueOfflineOperation, readOfflineCache, writeOfflineCache } from './offlineStore';
 
 const API_BASE = '/api/v1';
 
@@ -32,15 +38,85 @@ export async function apiRequest<T = any>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
+  const method = String(options.method || 'GET').toUpperCase();
+  const canReadOffline = !endpoint.startsWith('http') && isOfflineReadableEndpoint(endpoint, method);
+  const offlineOpType = !endpoint.startsWith('http') ? classifyOfflineQueueableMutation(endpoint, method) : null;
+
   if (!endpoint.startsWith('http')) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (canReadOffline) {
+        const cached = await readOfflineCache<T>(endpoint);
+        if (cached) return cached.data;
+      }
+      if (offlineOpType) {
+        let parsedBody: Record<string, any> = {};
+        if (typeof options.body === 'string') {
+          try {
+            parsedBody = JSON.parse(options.body);
+          } catch {
+            parsedBody = {};
+          }
+        }
+        const idemKey = parsedBody.client_idempotency_key || generateClientIdempotencyKey(offlineOpType);
+        await enqueueOfflineOperation({
+          op_type: offlineOpType,
+          label: `${offlineOpType} (${endpoint})`,
+          payload: parsedBody,
+          client_idempotency_key: idemKey,
+          client_base_updated_at: parsedBody.client_base_updated_at || new Date().toISOString(),
+        });
+        return {
+          offline_queued: true,
+          client_idempotency_key: idemKey,
+          id: idemKey,
+          ...parsedBody,
+        } as T;
+      }
+    }
+
     if (!isSupabaseReady()) {
       await hydrateRuntimeSupabaseConfig();
     }
     if (isSupabaseReady()) {
       try {
-        return (await routeSupabaseRequest(endpoint, options)) as T;
+        const res = (await routeSupabaseRequest(endpoint, options)) as T;
+        if (canReadOffline) {
+          void writeOfflineCache(endpoint, res);
+        }
+        return res;
       } catch (err: any) {
         const msg = err?.message || 'Supabase request failed';
+        const isNetworkDrop =
+          (typeof navigator !== 'undefined' && !navigator.onLine) ||
+          /failed to fetch|networkerror|load failed/i.test(msg);
+        if (isNetworkDrop && canReadOffline) {
+          const cached = await readOfflineCache<T>(endpoint);
+          if (cached) return cached.data;
+        }
+        if (isNetworkDrop && offlineOpType) {
+          let parsedBody: Record<string, any> = {};
+          if (typeof options.body === 'string') {
+            try {
+              parsedBody = JSON.parse(options.body);
+            } catch {
+              parsedBody = {};
+            }
+          }
+          const idemKey = parsedBody.client_idempotency_key || generateClientIdempotencyKey(offlineOpType);
+          await enqueueOfflineOperation({
+            op_type: offlineOpType,
+            label: `${offlineOpType} (${endpoint})`,
+            payload: parsedBody,
+            client_idempotency_key: idemKey,
+            client_base_updated_at: parsedBody.client_base_updated_at || new Date().toISOString(),
+          });
+          return {
+            offline_queued: true,
+            client_idempotency_key: idemKey,
+            id: idemKey,
+            ...parsedBody,
+          } as T;
+        }
         if (msg.toLowerCase().includes('jwt') || msg.toLowerCase().includes('session expired')) {
           window.dispatchEvent(new Event('auth:unauthorized'));
         }

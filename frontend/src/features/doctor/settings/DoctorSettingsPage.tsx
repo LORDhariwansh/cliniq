@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Calendar, Clock, FileCheck, Pill, Save, Stethoscope, User } from 'lucide-react';
+import { Bot, Calendar, Clock, FileCheck, Pill, Save, Sparkles, Stethoscope, User } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { apiRequest } from '../../../lib/api';
+import { PRESCRIPTION_LANGUAGE_LABELS, normalizeRxLanguage } from '../../../lib/prescriptionTranslations';
+import { PrescriptionTemplatesModal } from '../../../components/emr/PrescriptionTemplatesModal';
 import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
 import { PageHeader } from '../../../components/shared/PageHeader';
 import { Button } from '../../../components/ui/Button';
@@ -24,6 +26,7 @@ export const DoctorSettingsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const [consultPrefs, setConsultPrefs] = useState(() => {
     try {
@@ -35,7 +38,7 @@ export const DoctorSettingsPage: React.FC = () => {
     return {
       defaultAdvice: 'Gentle cleanser twice daily. Broad-spectrum SPF 50 sunscreen in the morning.',
       defaultFollowupDays: 14,
-      printLanguage: 'English + Hindi',
+      printLanguage: 'en',
     };
   });
 
@@ -105,15 +108,17 @@ export const DoctorSettingsPage: React.FC = () => {
     if (!settings) return;
     setSaving(true);
     try {
+      const langCode = normalizeRxLanguage(settings.default_prescription_language || consultPrefs.printLanguage);
       await apiRequest('/clinic/settings', {
         method: 'PUT',
         body: JSON.stringify({
           prescription_prefix: settings.prescription_prefix,
           prescription_footer: settings.prescription_footer,
           print_format: settings.print_format,
+          default_prescription_language: langCode,
         }),
       });
-      localStorage.setItem('cliniq_doctor_consult_prefs', JSON.stringify(consultPrefs));
+      localStorage.setItem('cliniq_doctor_consult_prefs', JSON.stringify({ ...consultPrefs, printLanguage: langCode }));
       notify('Prescription defaults saved', 'success');
     } catch (err: any) {
       notify(err?.message || 'Unable to save prescription defaults', 'error');
@@ -296,14 +301,19 @@ export const DoctorSettingsPage: React.FC = () => {
                   </select>
                 </FormField>
               </div>
-              <FormField label="Default Print Language">
+              <FormField label="Default Print Language (English, Hindi, Marathi)">
                 <select
-                  value={consultPrefs.printLanguage}
-                  onChange={(e) => setConsultPrefs((p: any) => ({ ...p, printLanguage: e.target.value }))}
+                  value={normalizeRxLanguage(settings.default_prescription_language || consultPrefs.printLanguage)}
+                  onChange={(e) => {
+                    const langVal = e.target.value;
+                    setSettings({ ...settings, default_prescription_language: langVal });
+                    setConsultPrefs((p: any) => ({ ...p, printLanguage: langVal }));
+                  }}
                   className={INPUT_CONTROL_CLASS}
                 >
-                  <option value="English + Hindi">English &amp; Hindi</option>
-                  <option value="English">English Only</option>
+                  {Object.entries(PRESCRIPTION_LANGUAGE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
                 </select>
               </FormField>
               <FormField label="Prescription Footer Note">
@@ -315,11 +325,26 @@ export const DoctorSettingsPage: React.FC = () => {
                   className={INPUT_CONTROL_CLASS}
                 />
               </FormField>
-              <Button type="submit" loading={saving} leftIcon={<Save className="w-4 h-4" />}>
-                Save Prescription Defaults
-              </Button>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button type="submit" loading={saving} leftIcon={<Save className="w-4 h-4" />}>
+                  Save Prescription Defaults
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  leftIcon={<Sparkles className="w-4 h-4" />}
+                  onClick={() => setTemplatesModalOpen(true)}
+                >
+                  Manage Custom Rx Templates
+                </Button>
+              </div>
             </form>
           )}
+
+          <PrescriptionTemplatesModal
+            isOpen={templatesModalOpen}
+            onClose={() => setTemplatesModalOpen(false)}
+          />
 
           {tab === 'availability' && (
             <div className="space-y-3">

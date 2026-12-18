@@ -15,10 +15,11 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   userType: 'CLINIC' | 'VENDOR' | null;
-  portal: 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null;
+  portal: 'RECEPTION' | 'DOCTOR' | 'PHARMACIST' | 'VENDOR' | null;
   login: (username: string, password: string) => Promise<UserProfile>;
   receptionLogin: (username: string, password: string) => Promise<UserProfile>;
   doctorLogin: (username: string, password: string) => Promise<UserProfile>;
+  pharmacistLogin: (username: string, password: string) => Promise<UserProfile>;
   vendorLogin: (username: string, password: string) => Promise<VendorUser>;
   quickPinLogin: (userId: string, pin: string) => Promise<UserProfile>;
   resetPassword: (email: string) => Promise<void>;
@@ -68,8 +69,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return (localStorage.getItem('ponytail_user_type') as 'CLINIC' | 'VENDOR') || null;
   });
 
-  const [portal, setPortal] = useState<'RECEPTION' | 'DOCTOR' | 'VENDOR' | null>(() => {
-    return (localStorage.getItem('ponytail_portal') as 'RECEPTION' | 'DOCTOR' | 'VENDOR') || null;
+  const [portal, setPortal] = useState<'RECEPTION' | 'DOCTOR' | 'PHARMACIST' | 'VENDOR' | null>(() => {
+    return (localStorage.getItem('ponytail_portal') as 'RECEPTION' | 'DOCTOR' | 'PHARMACIST' | 'VENDOR') || null;
   });
 
   const [token, setToken] = useState<string | null>(null);
@@ -88,8 +89,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loadSupabaseProfile = async (
     accessToken: string,
-    targetPortal?: 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null
-  ): Promise<{ profile: AnyUser; resolvedType: 'CLINIC' | 'VENDOR'; resolvedPortal: 'RECEPTION' | 'DOCTOR' | 'VENDOR' }> => {
+    targetPortal?: 'RECEPTION' | 'DOCTOR' | 'PHARMACIST' | 'VENDOR' | null
+  ): Promise<{ profile: AnyUser; resolvedType: 'CLINIC' | 'VENDOR'; resolvedPortal: 'RECEPTION' | 'DOCTOR' | 'PHARMACIST' | 'VENDOR' }> => {
     const client = getSupabaseClient();
     if (!client) {
       throw new Error(
@@ -145,16 +146,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const allowed = profile.is_superuser || rolesUpper.includes('DOCTOR') || rolesUpper.includes('ADMIN');
       if (!allowed) {
         await client.auth.signOut();
-        throw new Error('Portal access denied: Reception accounts cannot access the Doctor Consultation Suite.');
+        throw new Error('Portal access denied: Account does not have Doctor or Admin privileges.');
+      }
+    } else if (targetPortal === 'PHARMACIST') {
+      const allowed = profile.is_superuser || rolesUpper.includes('PHARMACIST') || rolesUpper.includes('ADMIN');
+      if (!allowed) {
+        await client.auth.signOut();
+        throw new Error('Portal access denied: Pharmacy Desk requires Pharmacist or Admin role.');
       }
     }
 
-    const inferredPortal: 'RECEPTION' | 'DOCTOR' =
-      targetPortal === 'DOCTOR' || targetPortal === 'RECEPTION'
+    const inferredPortal: 'RECEPTION' | 'DOCTOR' | 'PHARMACIST' =
+      targetPortal === 'DOCTOR' || targetPortal === 'RECEPTION' || targetPortal === 'PHARMACIST'
         ? targetPortal
         : rolesUpper.includes('DOCTOR')
           ? 'DOCTOR'
-          : 'RECEPTION';
+          : rolesUpper.includes('PHARMACIST') && !rolesUpper.includes('RECEPTIONIST')
+            ? 'PHARMACIST'
+            : 'RECEPTION';
 
     // Update last_login_at audit timestamp cleanly (best-effort)
     void client
@@ -189,7 +198,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!session?.access_token) {
           if (mounted) clearSessionState();
         } else {
-          const savedPortal = localStorage.getItem('ponytail_portal') as 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null;
+          const savedPortal = localStorage.getItem('ponytail_portal') as 'RECEPTION' | 'DOCTOR' | 'PHARMACIST' | 'VENDOR' | null;
           const { profile, resolvedType, resolvedPortal } = await loadSupabaseProfile(
             session.access_token,
             savedPortal || undefined
@@ -253,7 +262,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const performSupabaseLogin = async (
     identifier: string,
     password: string,
-    targetPortal: 'RECEPTION' | 'DOCTOR' | 'VENDOR' | null
+    targetPortal: 'RECEPTION' | 'DOCTOR' | 'PHARMACIST' | 'VENDOR' | null
   ) => {
     if (!isSupabaseReady()) {
       await hydrateRuntimeSupabaseConfig();
@@ -289,7 +298,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('ponytail_user_type', resolvedType);
     localStorage.setItem('ponytail_portal', resolvedPortal);
 
-    // Log audit event on sign-in
+    // Log audit event + login session on sign-in
     if (resolvedType === 'CLINIC' && 'clinic_id' in profile) {
       void client.from('audit_logs').insert({
         clinic_id: profile.clinic_id,
@@ -298,6 +307,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         entity_type: 'AuthSession',
         entity_id: profile.id,
         details: `Signed into ${resolvedPortal} portal (${profile.email || profile.username})`,
+      });
+      void client.from('login_sessions').insert({
+        user_id: profile.id,
+        token_jti: data.session.access_token.slice(-24),
+        user_agent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 250) : 'Desktop/Web',
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
       });
     }
 
@@ -314,6 +329,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const doctorLogin = async (username: string, password: string): Promise<UserProfile> => {
     return (await performSupabaseLogin(username, password, 'DOCTOR')) as UserProfile;
+  };
+
+  const pharmacistLogin = async (username: string, password: string): Promise<UserProfile> => {
+    return (await performSupabaseLogin(username, password, 'PHARMACIST')) as UserProfile;
   };
 
   const vendorLogin = async (username: string, password: string): Promise<VendorUser> => {
@@ -394,6 +413,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         receptionLogin,
         doctorLogin,
+        pharmacistLogin,
         vendorLogin,
         quickPinLogin,
         resetPassword,

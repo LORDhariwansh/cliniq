@@ -3,13 +3,20 @@ import { Outlet, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  Building2,
   Clock,
+  Crown,
+  DatabaseBackup,
   FileText,
+  FlaskConical,
   LayoutDashboard,
   Package,
   Settings,
+  ShieldCheck,
+  ShoppingCart,
   Stethoscope,
   Users,
+  Video,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { apiRequest } from '../../lib/api';
@@ -19,7 +26,7 @@ import { AppSidebar, SidebarNavSection } from './AppSidebar';
 import { Button } from '../ui/Button';
 
 export const DoctorShell: React.FC = () => {
-  const { user, logout } = useAuth();
+  const { user, logout, hasRole } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
@@ -90,7 +97,10 @@ export const DoctorShell: React.FC = () => {
       items: [
         { name: 'Patients / EMR', path: '/doctor/patients', icon: Users },
         { name: 'Consultations', path: '/doctor/consultations', icon: Stethoscope },
+        { name: 'Telemedicine', path: '/doctor/telemedicine', icon: Video },
         { name: 'Prescriptions', path: '/doctor/prescriptions', icon: FileText },
+        { name: 'Lab Reports', path: '/doctor/labs', icon: FlaskConical },
+        { name: 'Documents & Scans', path: '/doctor/documents', icon: FileText },
         { name: 'Procedures', path: '/doctor/procedures', icon: Activity },
       ],
     },
@@ -98,12 +108,21 @@ export const DoctorShell: React.FC = () => {
       title: 'Operations & Insights',
       items: [
         { name: 'Inventory', path: '/doctor/inventory', icon: Package },
+        { name: 'Pharmacy POS', path: '/doctor/pharmacy-pos', icon: ShoppingCart },
         { name: 'Reports', path: '/doctor/reports', icon: BarChart3 },
       ],
     },
     {
       title: 'Configuration',
-      items: [{ name: 'Settings', path: '/doctor/settings', icon: Settings }],
+      items: [
+        { name: 'Branches', path: '/doctor/branches', icon: Building2 },
+        { name: 'Loyalty & Plans', path: '/doctor/loyalty', icon: Crown },
+        ...(hasRole('ADMIN')
+          ? [{ name: 'Staff & Audit Logs', path: '/doctor/governance', icon: ShieldCheck }]
+          : []),
+        { name: 'Backup & Offline', path: '/doctor/backups', icon: DatabaseBackup },
+        { name: 'Settings', path: '/doctor/settings', icon: Settings },
+      ],
     },
   ];
 

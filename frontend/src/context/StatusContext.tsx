@@ -78,7 +78,7 @@ export const StatusProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           clinic_name: clinicName,
           database: 'connected',
           version: '1.0.0',
-          offline_ready: false,
+          offline_ready: true,
         } as SystemHealth);
         setIsServerReachable(true);
         setLastError(null);

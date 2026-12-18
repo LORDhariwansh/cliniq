@@ -20,7 +20,21 @@ import {
 } from 'lucide-react';
 import { apiRequest, getLocalTodayIso, openAuthenticatedFile } from '../../lib/api';
 import { getClinicalPhotoSignedUrl } from '../../lib/supabaseRouter';
+import { enqueueOfflineOperation } from '../../lib/offlineStore';
+import { generateClientIdempotencyKey } from '../../lib/phase7Helpers';
 import { BodyMap, BodyPin } from '../../components/emr/BodyMap';
+import {
+  AllergyRecordInput,
+  PRESCRIPTION_LANGUAGE_LABELS,
+  PrescriptionLanguage,
+  detectAllergyConflicts,
+  normalizeRxLanguage,
+} from '../../lib/prescriptionTranslations';
+import {
+  PrescriptionTemplatesModal,
+  RxTemplateRecord,
+} from '../../components/emr/PrescriptionTemplatesModal';
+import { AiClinicalScribePanel } from '../../components/emr/AiClinicalScribePanel';
 
 interface MedicineItem {
   id: string;
@@ -101,20 +115,33 @@ export const DoctorConsultation: React.FC = () => {
   const [activeApptId, setActiveApptId] = useState<string | null>(apptParam);
   const [activeDoctorId, setActiveDoctorId] = useState<string>('');
   const [patient, setPatient] = useState<PatientProfile | null>(null);
+  const [structuredAllergies, setStructuredAllergies] = useState<AllergyRecordInput[]>([]);
   const [pastEncounters, setPastEncounters] = useState<any[]>([]);
+  const [pastSoapNotes, setPastSoapNotes] = useState<any[]>([]);
   const [quickMedicines, setQuickMedicines] = useState<any[]>([]);
   const [selectedQuickMed, setSelectedQuickMed] = useState<string>('');
   const [patientPhotos, setPatientPhotos] = useState<any[]>([]);
 
-  // Clinical Consultation State
-  const [activeTab, setActiveTab] = useState<'clinical' | 'bodymap' | 'prescription' | 'photos'>('clinical');
+  // Clinical Consultation + Structured SOAP State
+  const [activeTab, setActiveTab] = useState<'clinical' | 'soap' | 'bodymap' | 'prescription' | 'photos'>('clinical');
   const [chiefComplaint, setChiefComplaint] = useState('');
   const [historyOfIllness, setHistoryOfIllness] = useState('');
   const [provisionalDiagnosis, setProvisionalDiagnosis] = useState('');
   const [examFindings, setExamFindings] = useState('');
+  const [vitals, setVitals] = useState({ bp: '', pulse: '', temp: '', spo2: '', weight: '' });
+  const [soapPlan, setSoapPlan] = useState('');
   const [bodyPins, setBodyPins] = useState<BodyPin[]>([]);
   const [medicines, setMedicines] = useState<MedicineItem[]>([]);
   const [generalAdvice, setGeneralAdvice] = useState('Gentle cleanser twice daily. Broad-spectrum SPF 50 sunscreen in the morning.');
+  const [investigationsAdvised, setInvestigationsAdvised] = useState('');
+  const [rxLanguage, setRxLanguage] = useState<PrescriptionLanguage>('en');
+  const [rxPaperFormat, setRxPaperFormat] = useState<'A4' | 'A5'>('A4');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [customHeader, setCustomHeader] = useState<string>('');
+  const [customFooter, setCustomFooter] = useState<string>('');
+  const [dbTemplates, setDbTemplates] = useState<RxTemplateRecord[]>([]);
+  const [isTemplatesModalOpen, setIsTemplatesModalOpen] = useState(false);
+  const [saveAsTemplateDraft, setSaveAsTemplateDraft] = useState<Partial<RxTemplateRecord> | null>(null);
   const [followupDays, setFollowupDays] = useState<number>(15);
   const [followupMode, setFollowupMode] = useState<'none' | '3' | '7' | '15' | '30' | 'custom'>('15');
   const [customFollowupDate, setCustomFollowupDate] = useState<string>('');
@@ -205,12 +232,23 @@ export const DoctorConsultation: React.FC = () => {
     setNoNextPatientNotice(false);
 
     try {
-      const [queueData, docsData, quickMeds] = await Promise.all([
+      const [queueData, docsData, quickMeds, tplList, clinicCfg] = await Promise.all([
         apiRequest<any[]>('/appointments/queue').catch(() => []),
         apiRequest<any[]>('/clinic/doctors').catch(() => []),
         apiRequest<any[]>('/prescriptions/quick-medicines').catch(() => []),
+        apiRequest<RxTemplateRecord[]>('/prescriptions/templates').catch(() => []),
+        apiRequest<any>('/clinic/settings').catch(() => ({})),
       ]);
       setQuickMedicines(Array.isArray(quickMeds) ? quickMeds : []);
+      if (Array.isArray(tplList) && tplList.length > 0) {
+        setDbTemplates(tplList);
+      }
+      if (clinicCfg?.default_prescription_language) {
+        setRxLanguage(normalizeRxLanguage(clinicCfg.default_prescription_language));
+      }
+      if (clinicCfg?.print_format) {
+        setRxPaperFormat(String(clinicCfg.print_format).toUpperCase() === 'A5' ? 'A5' : 'A4');
+      }
 
       const activeDoc = (docsData || []).find((d) => d.is_active) || docsData?.[0];
       let resolvedDoctorId = activeDoc?.id || '';
@@ -258,15 +296,18 @@ export const DoctorConsultation: React.FC = () => {
       }
       setActiveDoctorId(resolvedDoctorId);
 
-      const [ptData, encData, photoData] = await Promise.all([
+      const [ptData, encData, photoData, soapData] = await Promise.all([
         apiRequest<any>(`/patients/${targetPatientId}`),
         apiRequest<any[]>(`/consultations/patient/${targetPatientId}`).catch(() => []),
         apiRequest<any[]>(`/photos/patient/${targetPatientId}`).catch(() => []),
+        apiRequest<any[]>(`/consultations/soap-notes/patient/${targetPatientId}`).catch(() => []),
       ]);
 
       const encList = Array.isArray(encData) ? encData : [];
       setPastEncounters(encList);
+      setPastSoapNotes(Array.isArray(soapData) ? soapData : []);
       setPatientPhotos(Array.isArray(photoData) ? photoData : []);
+      setStructuredAllergies(Array.isArray(ptData.allergies_list) ? ptData.allergies_list : []);
 
       const allergiesText = ptData.medical_history?.known_allergies || 'None known (NKDA)';
       const lastEnc = encList[0];
@@ -299,6 +340,9 @@ export const DoctorConsultation: React.FC = () => {
       setHistoryOfIllness(restoredDraft?.historyOfIllness ?? '');
       setExamFindings(restoredDraft?.examFindings ?? '');
       setProvisionalDiagnosis(restoredDraft?.provisionalDiagnosis ?? '');
+      setVitals(restoredDraft?.vitals ?? { bp: ptData.medical_history?.blood_pressure || '', pulse: '', temp: '', spo2: '', weight: '' });
+      setSoapPlan(restoredDraft?.soapPlan ?? '');
+      setInvestigationsAdvised(restoredDraft?.investigationsAdvised ?? '');
       setBodyPins(Array.isArray(restoredDraft?.bodyPins) ? restoredDraft.bodyPins : []);
       setMedicines(Array.isArray(restoredDraft?.medicines) ? restoredDraft.medicines : []);
       setGeneralAdvice(restoredDraft?.generalAdvice ?? 'Gentle non-foaming cleanser twice daily. Broad-spectrum SPF 50 sunscreen in the morning.');
@@ -321,7 +365,38 @@ export const DoctorConsultation: React.FC = () => {
     setChiefComplaint(t.complaint);
     setExamFindings(t.exam);
     setGeneralAdvice(t.advice);
+    setSelectedTemplateId(null);
     setMedicines(t.meds.map((m, idx) => ({ ...m, id: `${Date.now()}_${idx}` })));
+  };
+
+  const applyDbTemplate = (t: RxTemplateRecord) => {
+    if (t.diagnosis) setProvisionalDiagnosis(t.diagnosis);
+    if (t.chief_complaint) setChiefComplaint(t.chief_complaint);
+    if (t.exam_findings) setExamFindings(t.exam_findings);
+    if (t.advice) setGeneralAdvice(t.advice);
+    if (t.investigations_advised) setInvestigationsAdvised(t.investigations_advised);
+    if (t.follow_up_days !== undefined) {
+      const fd = Number(t.follow_up_days || 0);
+      setFollowupDays(fd);
+      setFollowupMode(fd === 0 ? 'none' : ([3, 7, 15, 30].includes(fd) ? (String(fd) as any) : '15'));
+    }
+    if (t.default_language) setRxLanguage(normalizeRxLanguage(t.default_language));
+    if (t.paper_format) setRxPaperFormat(String(t.paper_format).toUpperCase() === 'A5' ? 'A5' : 'A4');
+    setCustomHeader(t.custom_header || '');
+    setCustomFooter(t.custom_footer || '');
+    setSelectedTemplateId(t.is_builtin_fallback ? null : t.id);
+    setMedicines(
+      (t.items || []).map((m, idx) => ({
+        id: `${Date.now()}_${idx}`,
+        name: m.medicine_name || '',
+        form: m.dosage_form || 'Gel',
+        dosage: m.strength || '',
+        frequency: m.frequency || 'Once Daily',
+        duration: m.duration || '14 Days',
+        quantity: m.quantity || '1 Unit',
+        instructions: m.instructions || '',
+      })),
+    );
   };
 
   const handleAddQuickMedicine = () => {
@@ -405,6 +480,17 @@ export const DoctorConsultation: React.FC = () => {
       return;
     }
 
+    const activeConflicts = detectAllergyConflicts(medicines, patient.allergies, structuredAllergies);
+    if (activeConflicts.length > 0) {
+      const proceed = window.confirm(
+        `ALLERGY ALERT: ${activeConflicts.map((c) => `${c.medicineName} vs ${c.matchedAllergen} (${c.severity})`).join('; ')}.\n\nConfirm you want to proceed signing this prescription?`,
+      );
+      if (!proceed) {
+        setActiveTab('prescription');
+        return;
+      }
+    }
+
     setIsFinishing(true);
     try {
       const todayIso = getLocalTodayIso();
@@ -434,9 +520,18 @@ export const DoctorConsultation: React.FC = () => {
         hpi: historyOfIllness.trim() || null,
         allergies: patient.allergies,
         assessment: provisionalDiagnosis.trim(),
-        treatment_plan: generalAdvice.trim() || null,
+        treatment_plan: (soapPlan.trim() || generalAdvice.trim()) || null,
         follow_up_instructions: followDateIso ? `Review on ${followDateIso} (${effectiveFollowupDays} days)` : null,
         follow_up_date: followDateIso,
+        soap_note: {
+          subjective: [chiefComplaint.trim(), historyOfIllness.trim()].filter(Boolean).join('\n\n'),
+          objective: examFindings.trim() || 'Dermatological examination completed.',
+          assessment: provisionalDiagnosis.trim(),
+          plan: [soapPlan.trim(), generalAdvice.trim(), investigationsAdvised.trim() ? `Labs: ${investigationsAdvised.trim()}` : '']
+            .filter(Boolean)
+            .join('\n'),
+          vitals_json: vitals,
+        },
         examination_findings: examFindings.trim()
           ? [{ clinician_observations: examFindings.trim(), body_location: 'Primary affected site' }]
           : [],
@@ -472,7 +567,13 @@ export const DoctorConsultation: React.FC = () => {
         prescription_date: todayIso,
         diagnosis_summary: provisionalDiagnosis.trim(),
         general_advice: generalAdvice.trim() || null,
+        investigations_advised: investigationsAdvised.trim() || null,
         follow_up_days: effectiveFollowupDays,
+        language: rxLanguage,
+        paper_format: rxPaperFormat,
+        template_id: selectedTemplateId,
+        custom_header: customHeader.trim() || null,
+        custom_footer: customFooter.trim() || null,
         items: validMeds.map((m) => ({
           medicine_name: m.name.trim(),
           dosage_form: m.form || 'Gel',
@@ -570,6 +671,9 @@ export const DoctorConsultation: React.FC = () => {
           historyOfIllness,
           examFindings,
           provisionalDiagnosis,
+          vitals,
+          soapPlan,
+          investigationsAdvised,
           bodyPins,
           medicines,
           generalAdvice,
@@ -577,6 +681,24 @@ export const DoctorConsultation: React.FC = () => {
           savedAt: timestamp,
         }),
       );
+      if (typeof navigator !== 'undefined' && !navigator.onLine && activeDoctorId) {
+        const baselineTs = pastSoapNotes[0]?.updated_at || pastSoapNotes[0]?.created_at || new Date().toISOString();
+        void enqueueOfflineOperation({
+          op_type: 'SAVE_SOAP_NOTE_OFFLINE',
+          label: `Offline SOAP Draft — ${patient.name}`,
+          client_idempotency_key: generateClientIdempotencyKey('soap_draft'),
+          client_base_updated_at: baselineTs,
+          payload: {
+            patient_id: patient.id,
+            doctor_id: activeDoctorId,
+            note_date: getLocalTodayIso(),
+            subjective: [chiefComplaint, historyOfIllness].filter(Boolean).join('\n'),
+            objective: examFindings,
+            assessment: provisionalDiagnosis,
+            plan: soapPlan,
+          },
+        });
+      }
       setDraftSavedAt(timestamp);
     } catch {
       setActionError('Unable to persist consultation draft in browser storage.');
@@ -636,8 +758,26 @@ export const DoctorConsultation: React.FC = () => {
     .map((s) => s[0]?.toUpperCase() || '')
     .join('') || 'PT';
 
+  const allergyConflicts = detectAllergyConflicts(medicines, patient.allergies, structuredAllergies);
+
   return (
     <div className="max-w-7xl mx-auto space-y-6 pb-8">
+      {allergyConflicts.length > 0 && (
+        <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-900 text-xs font-bold flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-rose-600 flex-shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="uppercase tracking-wider text-[11px] font-extrabold text-rose-700">
+              Drug Allergy &amp; Cross-Reactivity Warning ({allergyConflicts.length})
+            </p>
+            {allergyConflicts.map((c, idx) => (
+              <p key={idx}>
+                • <strong>{c.medicineName}</strong> conflicts with recorded allergen{' '}
+                <strong>{c.matchedAllergen}</strong> [{c.severity}] — {c.reason}
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
       {actionError && (
         <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -695,18 +835,62 @@ export const DoctorConsultation: React.FC = () => {
         </div>
       )}
 
-      {/* 1-Click Fast Dermatology Templates Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-[#E8ECF4] shadow-xs">
-        <div className="flex items-center gap-2 mb-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
-          <Sparkles className="w-3.5 h-3.5 text-teal-600" />
-          <span>1-Click Clinical Templates (review &amp; edit before saving):</span>
+      {/* 1-Click Clinical & Custom Rx Templates Bar */}
+      <div className="bg-white p-4 rounded-2xl border border-[#E8ECF4] shadow-xs space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
+            <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+            <span>Clinical &amp; Custom Rx Templates (review &amp; edit before saving):</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSaveAsTemplateDraft({
+                  name: provisionalDiagnosis ? `${provisionalDiagnosis} Protocol` : '',
+                  specialty: 'Dermatology',
+                  diagnosis: provisionalDiagnosis,
+                  chief_complaint: chiefComplaint,
+                  exam_findings: examFindings,
+                  advice: generalAdvice,
+                  investigations_advised: investigationsAdvised,
+                  default_language: rxLanguage,
+                  paper_format: rxPaperFormat,
+                  follow_up_days: followupDays,
+                  items: medicines.map((m) => ({
+                    medicine_name: m.name,
+                    dosage_form: m.form,
+                    strength: m.dosage,
+                    frequency: m.frequency,
+                    duration: m.duration,
+                    quantity: m.quantity,
+                    instructions: m.instructions,
+                  })),
+                });
+                setIsTemplatesModalOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold"
+            >
+              Save Current as Template
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSaveAsTemplateDraft(null);
+                setIsTemplatesModalOpen(true);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold border border-blue-200"
+            >
+              Manage Templates
+            </button>
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {templates.map((tpl, i) => (
+          {(dbTemplates.length > 0 ? dbTemplates : templates).map((tpl: any, i: number) => (
             <button
-              key={i}
+              key={tpl.id || i}
               type="button"
-              onClick={() => applyTemplate(tpl)}
+              onClick={() => ('meds' in tpl ? applyTemplate(tpl) : applyDbTemplate(tpl))}
               className="px-3.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 font-bold text-xs border border-teal-200/80 transition-all flex items-center gap-1.5"
             >
               <span>+ {tpl.name}</span>
@@ -726,6 +910,15 @@ export const DoctorConsultation: React.FC = () => {
           >
             <Stethoscope className="w-4 h-4" />
             <span>Clinical Examination &amp; Diagnosis</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('soap')}
+            className={`py-4 px-4 text-sm font-bold border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
+              activeTab === 'soap' ? 'border-teal-600 text-teal-700 bg-white' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <FileCheck2 className="w-4 h-4" />
+            <span>SOAP Notes &amp; Vitals ({pastSoapNotes.length})</span>
           </button>
           <button
             onClick={() => setActiveTab('bodymap')}
@@ -818,6 +1011,184 @@ export const DoctorConsultation: React.FC = () => {
                 </p>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Tab 1B: Structured SOAP Notes & Vitals */}
+        {activeTab === 'soap' && (
+          <div className="p-6 sm:p-8 space-y-6">
+            {patient && (
+              <AiClinicalScribePanel
+                patientId={patient.id}
+                patientName={patient.name}
+                appointmentId={activeApptId}
+                doctorId={activeDoctorId}
+                vitalsSummary={[
+                  vitals.bp ? `BP ${vitals.bp}` : '',
+                  vitals.pulse ? `Pulse ${vitals.pulse}` : '',
+                  vitals.temp ? `Temp ${vitals.temp}F` : '',
+                  vitals.spo2 ? `SpO2 ${vitals.spo2}%` : '',
+                  vitals.weight ? `Wt ${vitals.weight}kg` : '',
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
+                onApplyToSoap={(draft) => {
+                  if (draft.subjective) setChiefComplaint(draft.subjective);
+                  if (draft.objective) setExamFindings(draft.objective);
+                  if (
+                    draft.assessment &&
+                    !draft.assessment.toLowerCase().includes('awaiting clinician') &&
+                    !draft.assessment.toLowerCase().includes('clinician assessment required')
+                  ) {
+                    setProvisionalDiagnosis(draft.assessment);
+                  }
+                  if (draft.plan) setSoapPlan(draft.plan);
+                }}
+              />
+            )}
+
+            <div className="p-4 rounded-2xl bg-[#F7F8FC] border border-[#E8ECF4] grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">BP (mmHg)</label>
+                <input
+                  type="text"
+                  placeholder="120/80"
+                  value={vitals.bp}
+                  onChange={(e) => setVitals((v) => ({ ...v, bp: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Pulse (bpm)</label>
+                <input
+                  type="text"
+                  placeholder="72"
+                  value={vitals.pulse}
+                  onChange={(e) => setVitals((v) => ({ ...v, pulse: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Temp (°F)</label>
+                <input
+                  type="text"
+                  placeholder="98.6"
+                  value={vitals.temp}
+                  onChange={(e) => setVitals((v) => ({ ...v, temp: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">SpO2 (%)</label>
+                <input
+                  type="text"
+                  placeholder="99"
+                  value={vitals.spo2}
+                  onChange={(e) => setVitals((v) => ({ ...v, spo2: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Weight (kg)</label>
+                <input
+                  type="text"
+                  placeholder="65"
+                  value={vitals.weight}
+                  onChange={(e) => setVitals((v) => ({ ...v, weight: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="p-4 rounded-2xl border border-blue-200/70 bg-blue-50/20 space-y-2">
+                <span className="inline-block px-2.5 py-0.5 rounded-lg bg-blue-100 text-blue-800 text-[11px] font-extrabold uppercase">
+                  S — Subjective (Symptoms &amp; HPI)
+                </span>
+                <textarea
+                  rows={3}
+                  value={chiefComplaint}
+                  onChange={(e) => setChiefComplaint(e.target.value)}
+                  placeholder="Chief complaint & symptom progression..."
+                  className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs font-medium"
+                />
+                <textarea
+                  rows={2}
+                  value={historyOfIllness}
+                  onChange={(e) => setHistoryOfIllness(e.target.value)}
+                  placeholder="Detailed History of Presenting Illness..."
+                  className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs font-medium"
+                />
+              </div>
+
+              <div className="p-4 rounded-2xl border border-teal-200/70 bg-teal-50/20 space-y-2">
+                <span className="inline-block px-2.5 py-0.5 rounded-lg bg-teal-100 text-teal-800 text-[11px] font-extrabold uppercase">
+                  O — Objective (Clinical Exam)
+                </span>
+                <textarea
+                  rows={5}
+                  value={examFindings}
+                  onChange={(e) => setExamFindings(e.target.value)}
+                  placeholder="Objective findings, morphology, distribution, vitals interpretation..."
+                  className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs font-medium"
+                />
+              </div>
+
+              <div className="p-4 rounded-2xl border border-indigo-200/70 bg-indigo-50/20 space-y-2">
+                <span className="inline-block px-2.5 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 text-[11px] font-extrabold uppercase">
+                  A — Assessment (Clinical Impression / Diagnosis)
+                </span>
+                <textarea
+                  rows={3}
+                  value={provisionalDiagnosis}
+                  onChange={(e) => setProvisionalDiagnosis(e.target.value)}
+                  placeholder="Primary / differential diagnosis..."
+                  className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs font-bold text-indigo-950"
+                />
+              </div>
+
+              <div className="p-4 rounded-2xl border border-emerald-200/70 bg-emerald-50/20 space-y-2">
+                <span className="inline-block px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-extrabold uppercase">
+                  P — Plan (Treatment, Labs &amp; Counselling)
+                </span>
+                <textarea
+                  rows={3}
+                  value={soapPlan}
+                  onChange={(e) => setSoapPlan(e.target.value)}
+                  placeholder="Treatment strategy, tests ordered, counseling points..."
+                  className="w-full p-3 bg-white border border-slate-200 rounded-xl text-xs font-medium"
+                />
+                <input
+                  type="text"
+                  value={investigationsAdvised}
+                  onChange={(e) => setInvestigationsAdvised(e.target.value)}
+                  placeholder="Lab investigations advised (e.g. CBC, Ferritin, TSH)"
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium"
+                />
+              </div>
+            </div>
+
+            {pastSoapNotes.length > 0 && (
+              <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Prior SOAP Consultation Notes
+                </h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {pastSoapNotes.slice(0, 4).map((sn) => (
+                    <div key={sn.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                      <div className="flex justify-between font-bold text-slate-700">
+                        <span>{sn.note_date}</span>
+                        <span className="text-teal-700">{sn.doctor_name}</span>
+                      </div>
+                      <p><strong>S:</strong> {sn.subjective || '—'}</p>
+                      <p><strong>O:</strong> {sn.objective || '—'}</p>
+                      <p><strong>A:</strong> {sn.assessment || '—'}</p>
+                      <p><strong>P:</strong> {sn.plan || '—'}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -942,8 +1313,31 @@ export const DoctorConsultation: React.FC = () => {
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-4 border-t border-slate-100">
               <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Prescription Print Language</label>
+                <select
+                  value={rxLanguage}
+                  onChange={(e) => setRxLanguage(normalizeRxLanguage(e.target.value))}
+                  className="w-full px-3.5 py-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl text-xs font-bold text-slate-800"
+                >
+                  {Object.entries(PRESCRIPTION_LANGUAGE_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>{lbl}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Paper Format</label>
+                <select
+                  value={rxPaperFormat}
+                  onChange={(e) => setRxPaperFormat(e.target.value === 'A5' ? 'A5' : 'A4')}
+                  className="w-full px-3.5 py-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl text-xs font-bold text-slate-800"
+                >
+                  <option value="A4">A4 Standard (210×297mm)</option>
+                  <option value="A5">A5 Half-Sheet (148×210mm)</option>
+                </select>
+              </div>
+              <div className="md:col-span-2">
                 <label className="block text-xs font-bold text-slate-700 mb-1">General Skin Care Advice</label>
                 <input
                   type="text"
@@ -952,7 +1346,7 @@ export const DoctorConsultation: React.FC = () => {
                   className="w-full px-3.5 py-2.5 bg-[#F7F8FC] border border-[#E8ECF4] rounded-xl text-xs font-semibold focus:bg-white focus:outline-none"
                 />
               </div>
-              <div className="md:col-span-2">
+              <div className="md:col-span-4">
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">Follow-Up Review Schedule (Clinician Selected)</label>
                 <div className="flex flex-wrap items-center gap-2">
                   {[
@@ -1218,6 +1612,21 @@ export const DoctorConsultation: React.FC = () => {
           </div>
         </div>
       )}
+
+      <PrescriptionTemplatesModal
+        isOpen={isTemplatesModalOpen}
+        onClose={() => {
+          setIsTemplatesModalOpen(false);
+          setSaveAsTemplateDraft(null);
+        }}
+        initialDraftFromConsult={saveAsTemplateDraft}
+        onApplyTemplate={applyDbTemplate}
+        onSaved={() => {
+          apiRequest<RxTemplateRecord[]>('/prescriptions/templates')
+            .then((rows) => Array.isArray(rows) && setDbTemplates(rows))
+            .catch(() => {});
+        }}
+      />
     </div>
   );
 };

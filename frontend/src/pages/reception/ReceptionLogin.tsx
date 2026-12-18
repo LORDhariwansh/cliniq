@@ -243,14 +243,37 @@ export const ReceptionLogin: React.FC = () => {
           <div className="mt-8 pt-6 border-t border-slate-100 space-y-3 text-xs text-slate-500">
             <div className="flex items-center justify-between">
               <span>Other portals:</span>
-              <div className="flex gap-4">
+              <div className="flex flex-wrap gap-3">
                 <button
+                  type="button"
                   onClick={() => navigate('/doctor/login')}
                   className="font-semibold text-teal-600 hover:underline"
                 >
-                  Doctor Login →
+                  Doctor →
                 </button>
                 <button
+                  type="button"
+                  onClick={() => navigate('/pharmacist/login')}
+                  className="font-semibold text-emerald-700 hover:underline"
+                >
+                  Pharmacist →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/book')}
+                  className="font-semibold text-blue-600 hover:underline"
+                >
+                  Online Booking →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/patient/login')}
+                  className="font-semibold text-blue-600 hover:underline"
+                >
+                  Patient Portal →
+                </button>
+                <button
+                  type="button"
                   onClick={() => navigate('/admin/login')}
                   className="font-semibold text-slate-600 hover:underline"
                 >

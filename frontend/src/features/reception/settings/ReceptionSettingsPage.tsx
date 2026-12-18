@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Bell, Bot, Building2, CalendarClock, Clock, Lock, Save, User } from 'lucide-react';
+import { validateGstin } from '../../../lib/gstCalculator';
+import { Bell, Bot, Building2, CalendarClock, Clock, Lock, Receipt, Save, User } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { apiRequest } from '../../../lib/api';
 import { ClinicInfo, ClinicSettings } from '../../../types';
@@ -64,6 +65,10 @@ export const ReceptionSettingsPage: React.FC = () => {
   const saveClinic = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!clinic || !isAdmin) return;
+    if (!validateGstin(clinic.tax_id)) {
+      notify('Invalid GSTIN format (expected 15 alphanumeric characters like 27ABCDE1234F1Z5).', 'warning');
+      return;
+    }
     setSaving(true);
     try {
       await apiRequest('/clinic', {
@@ -76,9 +81,10 @@ export const ReceptionSettingsPage: React.FC = () => {
           city: clinic.city,
           state: clinic.state,
           postal_code: clinic.postal_code,
+          tax_id: clinic.tax_id ? clinic.tax_id.trim().toUpperCase() : null,
         }),
       });
-      notify('Clinic profile saved', 'success');
+      notify('Clinic profile & GSTIN saved', 'success');
     } catch (err: any) {
       notify(err?.message || 'Admin privileges required to save clinic profile', 'error');
     } finally {
@@ -196,62 +202,149 @@ export const ReceptionSettingsPage: React.FC = () => {
           {activeTab === 'automation' && <AutomationCentrePanel isAdmin={isAdmin} />}
 
           {activeTab === 'clinic' && clinic && (
-            <form onSubmit={saveClinic} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <FormField label="Clinic Name">
+            <div className="space-y-8">
+              <form onSubmit={saveClinic} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <FormField label="Clinic Name">
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={clinic.name || ''}
+                      onChange={(e) => setClinic({ ...clinic, name: e.target.value })}
+                      className={INPUT_CONTROL_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Desk Phone">
+                    <input
+                      type="tel"
+                      disabled={!isAdmin}
+                      value={clinic.phone || ''}
+                      onChange={(e) => setClinic({ ...clinic, phone: e.target.value })}
+                      className={INPUT_CONTROL_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Clinic Email">
+                    <input
+                      type="email"
+                      disabled={!isAdmin}
+                      value={clinic.email || ''}
+                      onChange={(e) => setClinic({ ...clinic, email: e.target.value })}
+                      className={INPUT_CONTROL_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Clinic GSTIN (15-Char India)">
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={clinic.tax_id || ''}
+                      onChange={(e) => setClinic({ ...clinic, tax_id: e.target.value.toUpperCase() })}
+                      placeholder="27ABCDE1234F1Z5"
+                      className={INPUT_CONTROL_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="City">
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={clinic.city || ''}
+                      onChange={(e) => setClinic({ ...clinic, city: e.target.value })}
+                      className={INPUT_CONTROL_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="State / Place of Supply">
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={clinic.state || ''}
+                      onChange={(e) => setClinic({ ...clinic, state: e.target.value })}
+                      placeholder="e.g. Maharashtra"
+                      className={INPUT_CONTROL_CLASS}
+                    />
+                  </FormField>
+                </div>
+                <FormField label="Address">
                   <input
                     type="text"
                     disabled={!isAdmin}
-                    value={clinic.name || ''}
-                    onChange={(e) => setClinic({ ...clinic, name: e.target.value })}
+                    value={clinic.address || ''}
+                    onChange={(e) => setClinic({ ...clinic, address: e.target.value })}
                     className={INPUT_CONTROL_CLASS}
                   />
                 </FormField>
-                <FormField label="Desk Phone">
-                  <input
-                    type="tel"
-                    disabled={!isAdmin}
-                    value={clinic.phone || ''}
-                    onChange={(e) => setClinic({ ...clinic, phone: e.target.value })}
-                    className={INPUT_CONTROL_CLASS}
-                  />
-                </FormField>
-                <FormField label="Clinic Email">
-                  <input
-                    type="email"
-                    disabled={!isAdmin}
-                    value={clinic.email || ''}
-                    onChange={(e) => setClinic({ ...clinic, email: e.target.value })}
-                    className={INPUT_CONTROL_CLASS}
-                  />
-                </FormField>
-                <FormField label="City / State">
-                  <input
-                    type="text"
-                    disabled={!isAdmin}
-                    value={clinic.city || ''}
-                    onChange={(e) => setClinic({ ...clinic, city: e.target.value })}
-                    className={INPUT_CONTROL_CLASS}
-                  />
-                </FormField>
-              </div>
-              <FormField label="Address">
-                <input
-                  type="text"
-                  disabled={!isAdmin}
-                  value={clinic.address || ''}
-                  onChange={(e) => setClinic({ ...clinic, address: e.target.value })}
-                  className={INPUT_CONTROL_CLASS}
-                />
-              </FormField>
-              {isAdmin && (
-                <div className="flex justify-end">
-                  <Button type="submit" loading={saving} leftIcon={<Save className="w-4 h-4" />}>
-                    Save Clinic Profile
-                  </Button>
+                {isAdmin && (
+                  <div className="flex justify-end">
+                    <Button type="submit" loading={saving} leftIcon={<Save className="w-4 h-4" />}>
+                      Save Clinic Profile &amp; GSTIN
+                    </Button>
+                  </div>
+                )}
+              </form>
+
+              {settings && (
+                <div className="pt-6 border-t border-slate-200 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Receipt className="w-4 h-4 text-blue-600" />
+                    <h3 className="text-sm font-bold text-slate-900">GST &amp; Tax Invoicing Defaults</h3>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                    <FormField label="Default GST Rate (%)">
+                      <select
+                        disabled={!isAdmin}
+                        value={String(settings.default_tax_rate ?? 0)}
+                        onChange={(e) => setSettings({ ...settings, default_tax_rate: Number(e.target.value) })}
+                        className={INPUT_CONTROL_CLASS}
+                      >
+                        {['0', '5', '12', '18', '28'].map((r) => (
+                          <option key={r} value={r}>{r}% GST</option>
+                        ))}
+                      </select>
+                    </FormField>
+                    <FormField label="Default Supply Mode">
+                      <select
+                        disabled={!isAdmin}
+                        value={(settings as any).gst_mode || 'INTRA_STATE'}
+                        onChange={(e) => setSettings({ ...(settings as any), gst_mode: e.target.value })}
+                        className={INPUT_CONTROL_CLASS}
+                      >
+                        <option value="INTRA_STATE">Intra-State (CGST + SGST)</option>
+                        <option value="INTER_STATE">Inter-State (IGST)</option>
+                      </select>
+                    </FormField>
+                    <FormField label="Default SAC Code">
+                      <input
+                        type="text"
+                        disabled={!isAdmin}
+                        value={(settings as any).default_sac_code || '999312'}
+                        onChange={(e) => setSettings({ ...(settings as any), default_sac_code: e.target.value })}
+                        className={INPUT_CONTROL_CLASS}
+                      />
+                    </FormField>
+                    <FormField label="Invoice Prefix">
+                      <input
+                        type="text"
+                        disabled={!isAdmin}
+                        value={settings.invoice_prefix || 'INV'}
+                        onChange={(e) => setSettings({ ...settings, invoice_prefix: e.target.value })}
+                        className={INPUT_CONTROL_CLASS}
+                      />
+                    </FormField>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex justify-end">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        loading={saving}
+                        onClick={() => saveClinicSettings('GST & invoicing defaults saved')}
+                        leftIcon={<Save className="w-4 h-4" />}
+                      >
+                        Save Tax &amp; GST Defaults
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
-            </form>
+            </div>
           )}
 
           {activeTab === 'profile' && (

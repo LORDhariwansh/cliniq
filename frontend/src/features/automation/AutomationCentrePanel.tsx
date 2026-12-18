@@ -289,9 +289,24 @@ export const AutomationCentrePanel: React.FC<AutomationCentrePanelProps> = ({ is
             Central event-driven scheduler, WhatsApp document delivery, clinic reminders, retry policies, and operational triggers.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" leftIcon={<RefreshCw className="w-3.5 h-3.5" />} onClick={loadAutomation} loading={loading}>
             Refresh
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={async () => {
+              try {
+                const res = await apiRequest<any>('/automation/dispatch-membership-expiry', { method: 'POST', body: JSON.stringify({}) });
+                notify(`Queued ${res?.queued ?? 0} membership expiry reminder(s) out of ${res?.scanned ?? 0} expiring plans.`, 'success');
+                await loadAutomation();
+              } catch (err: any) {
+                notify(err?.message || 'Unable to queue membership expiry alerts', 'error');
+              }
+            }}
+          >
+            Membership Expiry Alerts
           </Button>
           <Button size="sm" leftIcon={<Play className="w-3.5 h-3.5" />} onClick={handleRunWorker} loading={runningWorker}>
             Run Worker Now

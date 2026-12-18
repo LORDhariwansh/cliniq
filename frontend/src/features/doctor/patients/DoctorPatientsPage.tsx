@@ -4,6 +4,7 @@ import {
   BellRing,
   Camera,
   FileText,
+  FlaskConical,
   Pill,
   Plus,
   Printer,
@@ -24,6 +25,7 @@ import { LoadingSkeleton } from '../../../components/ui/LoadingSkeleton';
 import { Pagination } from '../../../components/ui/Pagination';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { Tabs } from '../../../components/ui/Tabs';
+import { PatientAllergiesAndHistoryPanel } from '../../../components/emr/PatientAllergiesAndHistoryPanel';
 
 const SignedPhotoPreview: React.FC<{ photoId: string; alt: string }> = ({ photoId, alt }) => {
   const [url, setUrl] = useState<string | null>(null);
@@ -49,7 +51,7 @@ export const DoctorPatientsPage: React.FC = () => {
 
   const [patients, setPatients] = useState<any[]>([]);
   const [selected, setSelected] = useState<any | null>(null);
-  const [tab, setTab] = useState<'profile' | 'history' | 'consultations' | 'photos' | 'diagnoses' | 'prescriptions' | 'followups'>('profile');
+  const [tab, setTab] = useState<'profile' | 'history' | 'consultations' | 'photos' | 'diagnoses' | 'prescriptions' | 'labs' | 'followups'>('profile');
 
   const [searchInput, setSearchInput] = useState(searchParams.get('q') || '');
   const debouncedQuery = useDebounce(searchInput, 280);
@@ -58,6 +60,7 @@ export const DoctorPatientsPage: React.FC = () => {
   const [consultations, setConsultations] = useState<any[]>([]);
   const [photos, setPhotos] = useState<any[]>([]);
   const [prescriptions, setPrescriptions] = useState<any[]>([]);
+  const [labOrders, setLabOrders] = useState<any[]>([]);
   const [followups, setFollowups] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -87,15 +90,25 @@ export const DoctorPatientsPage: React.FC = () => {
 
   useEffect(() => {
     if (!selected?.id) return;
+    void apiRequest('/governance/audit-access', {
+      method: 'POST',
+      body: JSON.stringify({
+        patient_id: selected.id,
+        access_type: 'VIEW_CHART',
+        details: `Doctor viewed EMR for ${selected.full_name} (${selected.patient_id})`,
+      }),
+    }).catch(() => {});
     Promise.all([
       apiRequest<any[]>(`/consultations/patient/${selected.id}`).catch(() => []),
       apiRequest<any[]>(`/photos/patient/${selected.id}`).catch(() => []),
       apiRequest<any[]>(`/prescriptions/patient/${selected.id}`).catch(() => []),
+      apiRequest<any[]>(`/labs/orders?patient_id=${selected.id}`).catch(() => []),
       apiRequest<any[]>('/consultations/follow-ups').catch(() => []),
-    ]).then(([cons, ph, rx, fups]) => {
+    ]).then(([cons, ph, rx, labs, fups]) => {
       setConsultations(Array.isArray(cons) ? cons : []);
       setPhotos(Array.isArray(ph) ? ph : []);
       setPrescriptions(Array.isArray(rx) ? rx : []);
+      setLabOrders(Array.isArray(labs) ? labs : []);
       setFollowups((Array.isArray(fups) ? fups : []).filter((f) => f.patient_id === selected.id));
     });
   }, [selected?.id]);
@@ -229,6 +242,7 @@ export const DoctorPatientsPage: React.FC = () => {
                         { id: 'photos', label: 'Clinical Photos', count: photos.length },
                         { id: 'diagnoses', label: 'Diagnoses', count: diagnosesList.length },
                         { id: 'prescriptions', label: 'Prescriptions', count: prescriptions.length },
+                        { id: 'labs', label: 'Lab Reports', count: labOrders.length },
                         { id: 'followups', label: 'Follow-ups', count: followups.length },
                       ]}
                     />
@@ -253,24 +267,12 @@ export const DoctorPatientsPage: React.FC = () => {
                     )}
 
                     {tab === 'history' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-                          <span className="font-bold text-slate-500 uppercase">Fitzpatrick / Skin Type</span>
-                          <p className="font-bold text-slate-900">
-                            {selected.medical_history?.fitzpatrick_type || 'Not documented'} • {selected.medical_history?.skin_type || '—'}
-                          </p>
-                        </div>
-                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
-                          <span className="font-bold text-amber-800 uppercase">Known Allergies &amp; Triggers</span>
-                          <p className="font-semibold text-amber-950">
-                            {selected.medical_history?.known_allergies || 'No known drug/contact allergies'}
-                          </p>
-                        </div>
-                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 sm:col-span-2 space-y-1">
-                          <span className="font-bold text-slate-500 uppercase">Past Treatments</span>
-                          <p className="text-slate-700">{selected.medical_history?.past_dermatology_treatments || 'None recorded'}</p>
-                        </div>
-                      </div>
+                      <PatientAllergiesAndHistoryPanel
+                        patientId={selected.id}
+                        onUpdated={() => {
+                          void loadPatients(debouncedQuery);
+                        }}
+                      />
                     )}
 
                     {tab === 'consultations' && (
@@ -367,6 +369,36 @@ export const DoctorPatientsPage: React.FC = () => {
                           ))}
                         </div>
                       )
+                    )}
+
+                    {tab === 'labs' && (
+                      <div className="space-y-3">
+                        <div className="flex justify-end">
+                          <Button size="sm" leftIcon={<FlaskConical className="w-3.5 h-3.5" />} onClick={() => navigate(`/doctor/labs?patientId=${selected.id}`)}>
+                            Order / Manage Lab Reports
+                          </Button>
+                        </div>
+                        {labOrders.length === 0 ? (
+                          <EmptyState compact icon={<FlaskConical className="w-5 h-5" />} title="No lab orders recorded" />
+                        ) : (
+                          labOrders.map((ord) => (
+                            <div key={ord.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs">
+                              <div>
+                                <p className="font-mono font-bold text-blue-700">{ord.order_number} • <span className="text-slate-700">{ord.status}</span></p>
+                                <p className="text-slate-600 mt-0.5">{ord.order_date} • {(ord.results || []).map((r: any) => r.test_name).join(', ')}</p>
+                              </div>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                leftIcon={<Printer className="w-3.5 h-3.5" />}
+                                onClick={() => openAuthenticatedFile(`/labs/orders/${ord.id}/pdf`, `LAB_${ord.order_number}.pdf`)}
+                              >
+                                Report PDF
+                              </Button>
+                            </div>
+                          ))
+                        )}
+                      </div>
                     )}
 
                     {tab === 'followups' && (

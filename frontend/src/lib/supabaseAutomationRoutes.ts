@@ -55,15 +55,16 @@ export async function ensurePrescriptionPdfStored(
       .maybeSingle(),
     client
       .from('clinics')
-      .select('name, address, phone, email, logo_url, clinic_settings(prescription_footer)')
+      .select('name, address, phone, email, logo_url, clinic_settings(prescription_footer, default_prescription_language, print_format)')
       .eq('id', clinicId)
       .maybeSingle(),
   ]);
   if (!rx) return null;
 
-  const footer = Array.isArray((clinic as any)?.clinic_settings)
-    ? (clinic as any).clinic_settings[0]?.prescription_footer
-    : (clinic as any)?.clinic_settings?.prescription_footer;
+  const settingsObj = Array.isArray((clinic as any)?.clinic_settings)
+    ? (clinic as any).clinic_settings[0]
+    : (clinic as any)?.clinic_settings;
+  const footer = rx.custom_footer || settingsObj?.prescription_footer;
   const followUpDate = Array.isArray((rx as any).encounters)
     ? (rx as any).encounters[0]?.follow_up_date
     : (rx as any).encounters?.follow_up_date;
@@ -90,6 +91,10 @@ export async function ensurePrescriptionPdfStored(
     investigations_advised: rx.investigations_advised,
     follow_up_days: rx.follow_up_days,
     follow_up_date: followUpDate || undefined,
+    language: rx.language || settingsObj?.default_prescription_language || 'en',
+    paper_format: rx.paper_format || settingsObj?.print_format || 'A4',
+    custom_header: rx.custom_header || undefined,
+    custom_footer: rx.custom_footer || undefined,
     is_signed: rx.is_signed !== false,
     items: (rx as any).prescription_items || [],
     clinic_name: clinic?.name,

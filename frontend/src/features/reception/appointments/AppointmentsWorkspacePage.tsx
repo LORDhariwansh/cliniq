@@ -10,8 +10,11 @@ import {
   Plus,
   RefreshCw,
   Stethoscope,
+  Video,
 } from 'lucide-react';
 import { apiRequest, getLocalTodayIso } from '../../../lib/api';
+import { buildTelemedicineJoinUrl } from '../../../lib/phase6Helpers';
+import { NoShowPredictionsPanel } from './NoShowPredictionsPanel';
 import { DatePicker } from '../../../components/forms/DatePicker';
 import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
 import { AppointmentCard } from '../../../components/shared/AppointmentCard';
@@ -113,6 +116,10 @@ export const AppointmentsWorkspacePage: React.FC = () => {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [noshowSummary, setNoshowSummary] = useState<any | null>(null);
+  const [recalculatingNoshow, setRecalculatingNoshow] = useState(false);
+  const [sendingReminderApptId, setSendingReminderApptId] = useState<string | null>(null);
+  const [teleLaunchingId, setTeleLaunchingId] = useState<string | null>(null);
 
   const [isBookOpen, setIsBookOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -193,8 +200,12 @@ export const AppointmentsWorkspacePage: React.FC = () => {
       }
       if (doctorFilter) url += `&doctor_id=${doctorFilter}`;
       if (statusFilter) url += `&status=${statusFilter}`;
-      const rows = await apiRequest<AppointmentRow[]>(url);
+      const [rows, nsData] = await Promise.all([
+        apiRequest<AppointmentRow[]>(url),
+        apiRequest<any>('/no-show/predictions').catch(() => null),
+      ]);
       setAppointments(Array.isArray(rows) ? rows : []);
+      setNoshowSummary(nsData);
     } catch (err: any) {
       setError(err?.message || 'Unable to load appointments');
     } finally {
@@ -224,6 +235,71 @@ export const AppointmentsWorkspacePage: React.FC = () => {
     const [hh, mm] = startTime.split(':').map(Number);
     const total = (Number.isNaN(hh) ? 10 : hh) * 60 + (Number.isNaN(mm) ? 0 : mm) + (Number(dur) || 15);
     return `${String(Math.floor(total / 60) % 24).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}:00`;
+  };
+
+  const noshowByApptId = useMemo(() => {
+    const map: Record<string, any> = {};
+    (noshowSummary?.predictions || []).forEach((p: any) => {
+      if (p.appointment_id) map[p.appointment_id] = p;
+    });
+    return map;
+  }, [noshowSummary]);
+
+  const handleRecalculateNoshow = async () => {
+    setRecalculatingNoshow(true);
+    try {
+      await apiRequest('/no-show/recalculate', { method: 'POST', body: JSON.stringify({}) });
+      const fresh = await apiRequest<any>('/no-show/predictions');
+      setNoshowSummary(fresh);
+      notify('No-show risk scores recalculated across upcoming appointments.', 'success');
+    } catch (err: any) {
+      notify(err?.message || 'Unable to recalculate no-show risk scores', 'error');
+    } finally {
+      setRecalculatingNoshow(false);
+    }
+  };
+
+  const handleQueueExtraReminder = async (appointmentId: string) => {
+    setSendingReminderApptId(appointmentId);
+    try {
+      await apiRequest(`/no-show/${appointmentId}/reminder`, { method: 'POST', body: JSON.stringify({}) });
+      notify('Queued extra preventive WhatsApp confirmation reminder.', 'success');
+      const fresh = await apiRequest<any>('/no-show/predictions').catch(() => null);
+      if (fresh) setNoshowSummary(fresh);
+    } catch (err: any) {
+      notify(err?.message || 'Unable to schedule extra reminder', 'error');
+    } finally {
+      setSendingReminderApptId(null);
+    }
+  };
+
+  const handlePrepareTelemedicine = async (appt: AppointmentRow) => {
+    setTeleLaunchingId(appt.id);
+    try {
+      const sess = await apiRequest<any>('/telemedicine/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          appointment_id: appt.id,
+          send_whatsapp: true,
+          app_base_url: window.location.origin,
+        }),
+      });
+      const joinUrl = sess?.raw_join_token
+        ? buildTelemedicineJoinUrl(sess.raw_join_token, window.location.origin)
+        : '';
+      if (joinUrl && navigator.clipboard) {
+        await navigator.clipboard.writeText(joinUrl).catch(() => {});
+      }
+      notify(
+        `Video room ${sess?.room_code || 'ready'} created, WhatsApp invite queued & patient join link copied.`,
+        'success',
+      );
+      await loadAppointments();
+    } catch (err: any) {
+      notify(err?.message || 'Unable to prepare telemedicine room', 'error');
+    } finally {
+      setTeleLaunchingId(null);
+    }
   };
 
   const handleBook = async (e: React.FormEvent) => {
@@ -464,6 +540,14 @@ export const AppointmentsWorkspacePage: React.FC = () => {
         </Button>
       </FilterPanel>
 
+      <NoShowPredictionsPanel
+        summary={noshowSummary}
+        recalculating={recalculatingNoshow}
+        sendingApptId={sendingReminderApptId}
+        onRecalculate={handleRecalculateNoshow}
+        onScheduleExtraReminder={handleQueueExtraReminder}
+      />
+
       {error ? (
         <ErrorState message={error} onRetry={loadAppointments} />
       ) : loading && appointments.length === 0 ? (
@@ -493,9 +577,22 @@ export const AppointmentsWorkspacePage: React.FC = () => {
                     appointment_time: `${String(a.start_time).slice(0, 5)} – ${String(a.end_time).slice(0, 5)}`,
                     visit_reason: a.chief_complaint || a.appointment_type,
                     status: a.status,
+                    appointment_type: a.appointment_type,
+                    noshow_risk: noshowByApptId[a.id] || null,
                   }}
                   actions={
                     <>
+                      {!isClosed && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          loading={teleLaunchingId === a.id}
+                          leftIcon={<Video className="w-3.5 h-3.5 text-indigo-600" />}
+                          onClick={() => handlePrepareTelemedicine(a)}
+                        >
+                          Video Link
+                        </Button>
+                      )}
                       {(st === 'BOOKED' || st === 'SCHEDULED') && (
                         <Button variant="outline" size="sm" onClick={() => handleStatusChange(a, 'CONFIRMED')}>
                           Confirm
@@ -773,6 +870,7 @@ export const AppointmentsWorkspacePage: React.FC = () => {
                 <option value="NEW_CONSULTATION">New Consultation</option>
                 <option value="FOLLOW_UP">Follow-up Review</option>
                 <option value="PROCEDURE">Procedure Session</option>
+                <option value="TELEMEDICINE">Telemedicine (Video Consult)</option>
               </select>
             </FormField>
             <FormField label="Visit Reason">

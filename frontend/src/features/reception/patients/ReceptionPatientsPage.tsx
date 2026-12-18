@@ -26,6 +26,7 @@ import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { Tabs } from '../../../components/ui/Tabs';
 import { useToast } from '../../../components/ui/ToastNotification';
 import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
+import { PatientAllergiesAndHistoryPanel } from '../../../components/emr/PatientAllergiesAndHistoryPanel';
 
 interface PatientRow {
   id: string;
@@ -54,7 +55,7 @@ export const ReceptionPatientsPage: React.FC = () => {
 
   const [patients, setPatients] = useState<PatientRow[]>([]);
   const [selectedPatient, setSelectedPatient] = useState<PatientRow | null>(null);
-  const [activeTab, setActiveTab] = useState<'contact' | 'appointments' | 'documents' | 'followups'>('contact');
+  const [activeTab, setActiveTab] = useState<'contact' | 'history' | 'appointments' | 'documents' | 'followups'>('contact');
   const [searchInput, setSearchInput] = useState(searchParams.get('q') || '');
   const debouncedQuery = useDebounce(searchInput, 280);
   const [page, setPage] = useState(1);
@@ -82,6 +83,9 @@ export const ReceptionPatientsPage: React.FC = () => {
     address: '',
     referral_source: 'Walk-in',
     patient_category: 'General',
+    known_allergies: '',
+    current_medications: '',
+    previous_diseases: '',
   });
 
   const [contactEdit, setContactEdit] = useState({
@@ -127,6 +131,14 @@ export const ReceptionPatientsPage: React.FC = () => {
 
   useEffect(() => {
     if (!selectedPatient) return;
+    void apiRequest('/governance/audit-access', {
+      method: 'POST',
+      body: JSON.stringify({
+        patient_id: selectedPatient.id,
+        access_type: 'VIEW_CHART',
+        details: `Front-desk opened record for ${selectedPatient.full_name} (${selectedPatient.patient_id})`,
+      }),
+    }).catch(() => {});
     setContactEdit({
       phone: selectedPatient.phone || '',
       alternate_phone: selectedPatient.alternate_phone || '',
@@ -189,8 +201,32 @@ export const ReceptionPatientsPage: React.FC = () => {
           address: regForm.address.trim() || undefined,
           referral_source: regForm.referral_source,
           patient_category: regForm.patient_category,
+          known_allergies: regForm.known_allergies.trim() || undefined,
+          current_medications: regForm.current_medications.trim() || undefined,
         }),
       });
+      if (created?.id && (regForm.previous_diseases.trim() || regForm.known_allergies.trim())) {
+        if (regForm.previous_diseases.trim()) {
+          await apiRequest(`/patients/${created.id}/medical-history`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              known_allergies: regForm.known_allergies.trim() || null,
+              current_medications: regForm.current_medications.trim() || null,
+              previous_diseases: regForm.previous_diseases.trim(),
+            }),
+          }).catch(() => {});
+        }
+        const allergyParts = regForm.known_allergies
+          .split(/[,;]+/)
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 2 && !/^(none|nkda|nil)$/i.test(s));
+        for (const alg of allergyParts) {
+          await apiRequest(`/patients/${created.id}/allergies`, {
+            method: 'POST',
+            body: JSON.stringify({ allergen: alg, allergy_type: 'DRUG', severity: 'MODERATE' }),
+          }).catch(() => {});
+        }
+      }
       notify(`Registered ${created.full_name} (${created.patient_id})`, 'success');
       setIsRegisterOpen(false);
       setSelectedPatient(created);
@@ -206,6 +242,9 @@ export const ReceptionPatientsPage: React.FC = () => {
         address: '',
         referral_source: 'Walk-in',
         patient_category: 'General',
+        known_allergies: '',
+        current_medications: '',
+        previous_diseases: '',
       });
       await loadPatients(debouncedQuery);
     } catch (err: any) {
@@ -351,6 +390,7 @@ export const ReceptionPatientsPage: React.FC = () => {
                       onChange={setActiveTab}
                       items={[
                         { id: 'contact', label: 'Contact Information' },
+                        { id: 'history', label: 'Medical History & Allergies' },
                         { id: 'appointments', label: 'Appointment History', count: appointments.length },
                         { id: 'documents', label: 'Documents', count: attachments.length },
                         { id: 'followups', label: 'Follow-up Status', count: followups.length },
@@ -428,6 +468,10 @@ export const ReceptionPatientsPage: React.FC = () => {
                           </Button>
                         </div>
                       </form>
+                    )}
+
+                    {activeTab === 'history' && (
+                      <PatientAllergiesAndHistoryPanel patientId={selectedPatient.id} />
                     )}
 
                     {activeTab === 'appointments' && (
@@ -635,6 +679,40 @@ export const ReceptionPatientsPage: React.FC = () => {
               className={INPUT_CONTROL_CLASS}
             />
           </FormField>
+          <div className="pt-2 border-t border-slate-100 space-y-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+              Clinical Intake: Allergies &amp; Medical History (Optional)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormField label="Known Allergies">
+                <input
+                  type="text"
+                  value={regForm.known_allergies}
+                  onChange={(e) => setRegForm((p) => ({ ...p, known_allergies: e.target.value }))}
+                  placeholder="e.g. Penicillin, Sulfa (or NKDA)"
+                  className={INPUT_CONTROL_CLASS}
+                />
+              </FormField>
+              <FormField label="Current Medications">
+                <input
+                  type="text"
+                  value={regForm.current_medications}
+                  onChange={(e) => setRegForm((p) => ({ ...p, current_medications: e.target.value }))}
+                  placeholder="Ongoing tablets / creams"
+                  className={INPUT_CONTROL_CLASS}
+                />
+              </FormField>
+            </div>
+            <FormField label="Previous Diseases / Chronic Conditions">
+              <input
+                type="text"
+                value={regForm.previous_diseases}
+                onChange={(e) => setRegForm((p) => ({ ...p, previous_diseases: e.target.value }))}
+                placeholder="e.g. Diabetes, Hypertension, Thyroid, Asthma"
+                className={INPUT_CONTROL_CLASS}
+              />
+            </FormField>
+          </div>
         </form>
       </Modal>
     </div>

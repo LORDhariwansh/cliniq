@@ -17,6 +17,17 @@ import {
   ensurePrescriptionPdfStored,
   handleExtendedSupabaseRoute,
 } from './supabaseAutomationRoutes';
+import {
+  routeOpenPhase2File,
+  routeSupabasePhase2Request,
+} from './supabasePhase2Routes';
+import {
+  routeOpenPhase3File,
+  routeSupabasePhase3Request,
+} from './supabasePhase3Routes';
+import { routeSupabasePhase5Request } from './supabasePhase5Routes';
+import { routeSupabasePhase6Request } from './supabasePhase6Routes';
+import { routeSupabasePhase7Request } from './supabasePhase7Routes';
 
 const CLINICAL_TEMPLATES = [
   {
@@ -356,6 +367,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       invoice_footer: bodyObj.invoice_footer,
       payment_methods: bodyObj.payment_methods,
       print_format: bodyObj.print_format,
+      default_prescription_language: bodyObj.default_prescription_language,
       google_maps_url: bodyObj.google_maps_url,
       emergency_contact: bodyObj.emergency_contact,
       emergency_instructions: bodyObj.emergency_instructions,
@@ -373,6 +385,10 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       daily_report_time: bodyObj.daily_report_time,
       owner_report_phone: bodyObj.owner_report_phone,
       payment_overdue_days: bodyObj.payment_overdue_days !== undefined ? Number(bodyObj.payment_overdue_days) : undefined,
+      gst_enabled: bodyObj.gst_enabled,
+      gst_mode: bodyObj.gst_mode,
+      default_sac_code: bodyObj.default_sac_code,
+      place_of_supply_state: bodyObj.place_of_supply_state,
     };
     Object.keys(allowed).forEach((k) => allowed[k] === undefined && delete allowed[k]);
     const { data, error } = await client
@@ -381,7 +397,23 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       .eq('clinic_id', ctx.clinicId)
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) {
+      if (String(error.message || '').toLowerCase().includes('column')) {
+        delete allowed.gst_enabled;
+        delete allowed.gst_mode;
+        delete allowed.default_sac_code;
+        delete allowed.place_of_supply_state;
+        const retry = await client
+          .from('clinic_settings')
+          .update(allowed)
+          .eq('clinic_id', ctx.clinicId)
+          .select('*')
+          .single();
+        if (retry.error) throw new Error(retry.error.message);
+        return retry.data;
+      }
+      throw new Error(error.message);
+    }
     return data;
   }
 
@@ -578,27 +610,53 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       const category = String(bodyObj.get('category') || 'OTHER');
       const notes = bodyObj.get('notes') ? String(bodyObj.get('notes')) : null;
       const isConsentSigned = String(bodyObj.get('is_consent_signed') || 'false') === 'true';
+      const extractedText = bodyObj.get('extracted_text') ? String(bodyObj.get('extracted_text')) : null;
+      const ocrConfidence = bodyObj.get('ocr_confidence') ? Number(bodyObj.get('ocr_confidence')) : null;
+      const ocrEngine = bodyObj.get('ocr_engine') ? String(bodyObj.get('ocr_engine')) : null;
+      const scanSource = bodyObj.get('scan_source') ? String(bodyObj.get('scan_source')) : 'FILE_UPLOAD';
+      const rotationDegrees = bodyObj.get('rotation_degrees') ? Number(bodyObj.get('rotation_degrees')) : 0;
+      const croppedApplied = String(bodyObj.get('cropped_applied') || 'false') === 'true';
       const safeName = sanitizeFilename(file.name);
       const storagePath = `clinic/patients/${patientId}/documents/${generateUuid()}_${safeName}`;
       await uploadPrivateDocument(storagePath, file, file.type || 'application/pdf');
 
-      const { data, error } = await client
+      const baseRow = {
+        clinic_id: ctx.clinicId,
+        patient_id: patientId,
+        file_name: file.name,
+        file_path: storagePath,
+        storage_bucket: STORAGE_BUCKET,
+        storage_path: storagePath,
+        file_size_bytes: file.size,
+        mime_type: file.type || 'application/pdf',
+        category,
+        notes,
+        is_consent_signed: isConsentSigned,
+      };
+      const extendedRow = {
+        ...baseRow,
+        extracted_text: extractedText,
+        ocr_confidence: ocrConfidence,
+        ocr_engine: ocrEngine,
+        scan_source: scanSource,
+        rotation_degrees: rotationDegrees,
+        cropped_applied: croppedApplied,
+      };
+
+      let { data, error } = await client
         .from('patient_attachments')
-        .insert({
-          clinic_id: ctx.clinicId,
-          patient_id: patientId,
-          file_name: file.name,
-          file_path: storagePath,
-          storage_bucket: STORAGE_BUCKET,
-          storage_path: storagePath,
-          file_size_bytes: file.size,
-          mime_type: file.type || 'application/pdf',
-          category,
-          notes,
-          is_consent_signed: isConsentSigned,
-        })
+        .insert(extendedRow)
         .select('*')
         .single();
+      if (error && String(error.message || '').toLowerCase().includes('column')) {
+        const retry = await client
+          .from('patient_attachments')
+          .insert(baseRow)
+          .select('*')
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) throw new Error(error.message);
       return data;
     }
@@ -609,7 +667,7 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     const patId = singlePatMatch[1];
     const ctx = await getMyContext();
     if (method === 'GET') {
-      const [{ data: pt, error: ptErr }, { data: mh }] = await Promise.all([
+      const [{ data: pt, error: ptErr }, { data: mh }, { data: allergies, error: algErr }] = await Promise.all([
         client.from('patients').select('*').eq('clinic_id', ctx.clinicId).eq('id', patId).single(),
         client
           .from('patient_medical_histories')
@@ -618,9 +676,20 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
           .eq('patient_id', patId)
           .eq('is_deleted', false)
           .maybeSingle(),
+        client
+          .from('patient_allergies')
+          .select('*')
+          .eq('clinic_id', ctx.clinicId)
+          .eq('patient_id', patId)
+          .eq('is_deleted', false)
+          .order('created_at', { ascending: false }),
       ]);
       if (ptErr) throw new Error(ptErr.message);
-      return { ...pt, medical_history: mh || null };
+      return {
+        ...pt,
+        medical_history: mh || null,
+        allergies_list: algErr ? [] : allergies || [],
+      };
     }
     if (method === 'PUT' || method === 'PATCH') {
       const { data, error } = await client
@@ -794,18 +863,36 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
   const consPatMatch = path.match(/^\/consultations\/patient\/([0-9a-f-]+)$/i);
   if (consPatMatch && method === 'GET') {
     const ctx = await getMyContext();
-    const { data, error } = await client
-      .from('encounters')
-      .select('*, doctors(full_name), examination_findings(*), diagnoses(*), body_map_annotations(*)')
-      .eq('clinic_id', ctx.clinicId)
-      .eq('patient_id', consPatMatch[1])
-      .eq('is_deleted', false)
-      .order('encounter_date', { ascending: false })
-      .order('created_at', { ascending: false });
+    const [{ data, error }, { data: soapRows, error: soapErr }] = await Promise.all([
+      client
+        .from('encounters')
+        .select('*, doctors(full_name), examination_findings(*), diagnoses(*), body_map_annotations(*)')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('patient_id', consPatMatch[1])
+        .eq('is_deleted', false)
+        .order('encounter_date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      client
+        .from('soap_notes')
+        .select('*')
+        .eq('clinic_id', ctx.clinicId)
+        .eq('patient_id', consPatMatch[1])
+        .eq('is_deleted', false)
+        .order('created_at', { ascending: false }),
+    ]);
     if (error) throw new Error(error.message);
+    const soapByEnc = new Map<string, any>();
+    if (!soapErr && Array.isArray(soapRows)) {
+      for (const s of soapRows) {
+        if (s.encounter_id && !soapByEnc.has(s.encounter_id)) {
+          soapByEnc.set(s.encounter_id, s);
+        }
+      }
+    }
     return (data || []).map((e: any) => ({
       ...e,
       doctor_name: e.doctors?.full_name || 'Clinic Doctor',
+      soap_note: soapByEnc.get(e.id) || null,
     }));
   }
 
@@ -837,6 +924,33 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
       .select('*')
       .single();
     if (eErr || !enc) throw new Error(eErr?.message || 'Failed to save clinical encounter');
+
+    const soapPayload = bodyObj.soap_note || null;
+    if (
+      soapPayload ||
+      bodyObj.subjective !== undefined ||
+      bodyObj.objective !== undefined
+    ) {
+      await client
+        .from('soap_notes')
+        .insert({
+          clinic_id: ctx.clinicId,
+          patient_id: bodyObj.patient_id,
+          doctor_id: bodyObj.doctor_id,
+          encounter_id: enc.id,
+          appointment_id: bodyObj.appointment_id || null,
+          note_date: bodyObj.encounter_date || localTodayIso(),
+          subjective: soapPayload?.subjective ?? bodyObj.subjective ?? bodyObj.chief_complaint ?? '',
+          objective: soapPayload?.objective ?? bodyObj.objective ?? '',
+          assessment: soapPayload?.assessment ?? bodyObj.assessment ?? '',
+          plan: soapPayload?.plan ?? bodyObj.treatment_plan ?? '',
+          vitals_json: soapPayload?.vitals_json ?? bodyObj.vitals_json ?? {},
+          structured_data: soapPayload?.structured_data ?? {},
+          is_signed: true,
+          created_by: ctx.userId,
+        })
+        .then(() => null, () => null);
+    }
 
     const findingsList = Array.isArray(bodyObj.examination_findings) ? bodyObj.examination_findings : [];
     for (const f of findingsList) {
@@ -2052,6 +2166,57 @@ export async function routeSupabaseRequest(endpoint: string, options: RequestIni
     return data;
   }
 
+  const phase2Result = await routeSupabasePhase2Request(
+    client,
+    path,
+    method,
+    query,
+    bodyObj,
+    getMyContext,
+    CLINICAL_TEMPLATES,
+  );
+  if (phase2Result.handled) return phase2Result.data;
+
+  const phase3Result = await routeSupabasePhase3Request(
+    client,
+    path,
+    method,
+    query,
+    bodyObj,
+    getMyContext,
+  );
+  if (phase3Result.handled) return phase3Result.data;
+
+  const phase5Result = await routeSupabasePhase5Request(
+    client,
+    path,
+    method,
+    query,
+    bodyObj,
+    getMyContext,
+  );
+  if (phase5Result.handled) return phase5Result.data;
+
+  const phase6Result = await routeSupabasePhase6Request(
+    client,
+    path,
+    method,
+    query,
+    bodyObj,
+    getMyContext,
+  );
+  if (phase6Result.handled) return phase6Result.data;
+
+  const phase7Result = await routeSupabasePhase7Request(
+    client,
+    path,
+    method,
+    query,
+    bodyObj,
+    getMyContext,
+  );
+  if (phase7Result.handled) return phase7Result.data;
+
   const extCtx = await getMyContext().catch(() => null);
   if (extCtx) {
     const extResult = await handleExtendedSupabaseRoute(path, method, bodyObj, query, {
@@ -2071,6 +2236,14 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
   const [rawPath] = endpoint.split('?');
   const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
 
+  if (await routeOpenPhase2File(client, path, getMyContext)) {
+    return;
+  }
+
+  if (await routeOpenPhase3File(client, path, getMyContext)) {
+    return;
+  }
+
   // 1. Prescription PDF -> generate or download from private `cliniq-documents`
   const rxPdfMatch = path.match(/^\/prescriptions\/([0-9a-f-]+)\/pdf$/i);
   if (rxPdfMatch) {
@@ -2084,14 +2257,15 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
         .single(),
       client
         .from('clinics')
-        .select('name, address, phone, email, logo_url, clinic_settings(prescription_footer)')
+        .select('name, address, phone, email, logo_url, clinic_settings(prescription_footer, default_prescription_language, print_format)')
         .eq('id', ctx.clinicId)
         .single(),
     ]);
     if (rxErr || !rx) throw new Error(rxErr?.message || 'Prescription not found');
-    const footer = Array.isArray((clinic as any)?.clinic_settings)
-      ? (clinic as any).clinic_settings[0]?.prescription_footer
-      : (clinic as any)?.clinic_settings?.prescription_footer;
+    const settingsObj = Array.isArray((clinic as any)?.clinic_settings)
+      ? (clinic as any).clinic_settings[0]
+      : (clinic as any)?.clinic_settings;
+    const footer = rx.custom_footer || settingsObj?.prescription_footer;
     const followUpDate = Array.isArray((rx as any).encounters)
       ? (rx as any).encounters[0]?.follow_up_date
       : (rx as any).encounters?.follow_up_date;
@@ -2117,6 +2291,10 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
       investigations_advised: rx.investigations_advised,
       follow_up_days: rx.follow_up_days,
       follow_up_date: followUpDate || undefined,
+      language: rx.language || settingsObj?.default_prescription_language || 'en',
+      paper_format: rx.paper_format || settingsObj?.print_format || 'A4',
+      custom_header: rx.custom_header || undefined,
+      custom_footer: rx.custom_footer || undefined,
       is_signed: rx.is_signed !== false,
       items: rx.prescription_items || [],
       clinic_name: clinic?.name,
@@ -2191,7 +2369,7 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
         .single(),
       client
         .from('clinics')
-        .select('name, address, phone, tax_id, clinic_settings(invoice_footer)')
+        .select('name, address, state, phone, tax_id, clinic_settings(invoice_footer)')
         .eq('id', ctx.clinicId)
         .single(),
     ]);
@@ -2208,10 +2386,17 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
       patient_name: inv.patients?.full_name || 'Patient',
       patient_code: inv.patients?.patient_id,
       patient_phone: inv.patients?.phone,
+      patient_gstin: inv.patient_gstin || undefined,
+      place_of_supply: inv.place_of_supply || undefined,
+      supply_type: inv.supply_type || 'INTRA_STATE',
       subtotal: Number(inv.subtotal || 0),
       discount_amount: Number(inv.discount_amount || 0),
       tax_rate: Number(inv.tax_rate || 0),
       tax_amount: Number(inv.tax_amount || 0),
+      cgst_amount: Number(inv.cgst_amount || 0),
+      sgst_amount: Number(inv.sgst_amount || 0),
+      igst_amount: Number(inv.igst_amount || 0),
+      refund_amount: Number(inv.refund_amount || 0),
       total_amount: Number(inv.total_amount || 0),
       amount_paid: Number(inv.amount_paid || 0),
       balance_amount: Number(inv.balance_amount || 0),
@@ -2219,6 +2404,7 @@ export async function routeOpenAuthenticatedFile(endpoint: string, fallbackFilen
       items: inv.invoice_items || [],
       clinic_name: clinic?.name,
       clinic_address: clinic?.address,
+      clinic_state: clinic?.state,
       clinic_phone: clinic?.phone,
       clinic_tax_id: clinic?.tax_id,
       footer,

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { BarChart3, BellRing, CheckCircle2, Download, IndianRupee, MessageSquareHeart, RefreshCw, Stethoscope, Users } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { apiRequest } from '../../../lib/api';
@@ -12,13 +13,23 @@ import { LoadingSkeleton } from '../../../components/ui/LoadingSkeleton';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { Tabs } from '../../../components/ui/Tabs';
 import { useToast } from '../../../components/ui/ToastNotification';
+import { FinancialReportsPanel } from './FinancialReportsPanel';
+import { DoctorPerformancePanel } from './DoctorPerformancePanel';
 
 export const DoctorReportsPage: React.FC = () => {
-  const { hasPermission } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user, hasPermission } = useAuth();
   const { notify } = useToast();
   const canViewRevenue = hasPermission('billing:read') || hasPermission('reports:read') || hasPermission('admin:all');
 
-  const [tab, setTab] = useState<'consultations' | 'patients' | 'followups' | 'revenue' | 'owner_daily' | 'feedback'>('consultations');
+  const initialTab = searchParams.get('tab');
+  const [tab, setTab] = useState<'consultations' | 'doctor_performance' | 'patients' | 'followups' | 'revenue' | 'owner_daily' | 'feedback' | 'financial' | 'expenses'>(
+    initialTab === 'doctor_performance'
+      ? 'doctor_performance'
+      : canViewRevenue && (initialTab === 'financial' || initialTab === 'expenses')
+        ? initialTab
+        : 'consultations',
+  );
   const [clinical, setClinical] = useState<any>(null);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [daily, setDaily] = useState<any>({ total_collected: 0, balance_pending: 0 });
@@ -152,17 +163,25 @@ export const DoctorReportsPage: React.FC = () => {
       <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
         <Tabs
           activeId={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            setTab(next);
+            setSearchParams(next === 'consultations' ? {} : { tab: next });
+          }}
           items={[
             { id: 'consultations', label: 'Consultation Reports' },
+            { id: 'doctor_performance', label: 'Doctor Performance' },
             { id: 'patients', label: 'Patient Statistics' },
             { id: 'followups', label: 'Follow-up Reports', count: followupItems.length },
             { id: 'feedback', label: 'Patient Feedback', count: feedbackRows.filter((f) => f.status !== 'PENDING').length },
+            ...(canViewRevenue ? [{ id: 'financial' as const, label: 'Financial & GST Analytics' }] : []),
+            ...(canViewRevenue ? [{ id: 'expenses' as const, label: 'Expense Ledger' }] : []),
             ...(canViewRevenue ? [{ id: 'owner_daily' as const, label: 'Daily Owner Summary' }] : []),
             ...(canViewRevenue ? [{ id: 'revenue' as const, label: 'Revenue Summary', count: invoices.length }] : []),
           ]}
         />
       </div>
+
+      {tab === 'doctor_performance' && <DoctorPerformancePanel />}
 
       {tab === 'consultations' && (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
@@ -308,6 +327,14 @@ export const DoctorReportsPage: React.FC = () => {
             <p className="text-xs text-slate-500">Generating today&apos;s daily owner report...</p>
           )}
         </div>
+      )}
+
+      {tab === 'financial' && canViewRevenue && (
+        <FinancialReportsPanel mode="ANALYTICS" clinicName={(user as any)?.clinic_name || 'CLINIQ Clinic'} />
+      )}
+
+      {tab === 'expenses' && canViewRevenue && (
+        <FinancialReportsPanel mode="EXPENSES" clinicName={(user as any)?.clinic_name || 'CLINIQ Clinic'} />
       )}
 
       {tab === 'revenue' && canViewRevenue && (

@@ -8,10 +8,13 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Send,
   Trash2,
 } from 'lucide-react';
 import { apiRequest, getLocalTodayIso, openAuthenticatedFile } from '../../../lib/api';
+import { computeInvoiceGstTotals, GstSupplyType, validateGstin } from '../../../lib/gstCalculator';
+import { calculateLoyaltyEarnPoints, calculatePointsRedemptionDiscount } from '../../../lib/phase5Helpers';
 import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
 import { FilterPanel } from '../../../components/shared/FilterPanel';
 import { PageHeader } from '../../../components/shared/PageHeader';
@@ -28,6 +31,8 @@ interface InvoiceLine {
   id: string;
   item_type: string;
   description: string;
+  hsn_code: string;
+  gst_rate: number;
   unit_price: number;
   quantity: number;
   total: number;
@@ -37,19 +42,20 @@ export const ReceptionBillingPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const { notify } = useToast();
 
-  const [tab, setTab] = useState<'invoices' | 'payments'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'payments' | 'credit_notes'>('invoices');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'PARTIAL' | 'PAID'>('ALL');
   const [search, setSearch] = useState('');
 
   const [dailySummary, setDailySummary] = useState<any>({ total_collected: 0, balance_pending: 0 });
   const [invoices, setInvoices] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
+  const [creditNotes, setCreditNotes] = useState<any[]>([]);
   const [doctors, setDoctors] = useState<any[]>([]);
   const [procedures, setProcedures] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Create Invoice Modal
+  // Create Invoice Modal (GST-aware)
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [patientQuery, setPatientQuery] = useState('');
   const [patientMatches, setPatientMatches] = useState<any[]>([]);
@@ -57,12 +63,40 @@ export const ReceptionBillingPage: React.FC = () => {
   const [invoiceDoctorId, setInvoiceDoctorId] = useState('');
   const [collectNow, setCollectNow] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'Cash' | 'Credit Card'>('UPI');
+  const [supplyType, setSupplyType] = useState<GstSupplyType>('INTRA_STATE');
+  const [patientGstin, setPatientGstin] = useState('');
+  const [placeOfSupply, setPlaceOfSupply] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [invoiceDiscount, setInvoiceDiscount] = useState('0');
+  const [defaultSac, setDefaultSac] = useState('999312');
+  const [defaultTaxRate, setDefaultTaxRate] = useState(0);
   const [items, setItems] = useState<InvoiceLine[]>([
-    { id: '1', item_type: 'CONSULTATION', description: 'Dermatology Consultation', unit_price: 600, quantity: 1, total: 600 },
+    {
+      id: '1',
+      item_type: 'CONSULTATION',
+      description: 'Dermatology Consultation',
+      hsn_code: '999312',
+      gst_rate: 0,
+      unit_price: 600,
+      quantity: 1,
+      total: 600,
+    },
   ]);
   const [customDesc, setCustomDesc] = useState('');
   const [customPrice, setCustomPrice] = useState('500');
+  const [customHsn, setCustomHsn] = useState('999312');
+  const [customGst, setCustomGst] = useState('0');
   const [isSaving, setIsSaving] = useState(false);
+  const [patientMembership, setPatientMembership] = useState<any | null>(null);
+  const [redeemPoints, setRedeemPoints] = useState('0');
+
+  // Credit Note Modal
+  const [cnTargetInv, setCnTargetInv] = useState<any | null>(null);
+  const [cnAmount, setCnAmount] = useState('');
+  const [cnReason, setCnReason] = useState('Service cancellation / fee adjustment');
+  const [cnRefundMode, setCnRefundMode] = useState<'UPI' | 'Cash' | 'Credit Card'>('UPI');
+  const [cnProcessRefund, setCnProcessRefund] = useState(true);
+  const [isIssuingCn, setIsIssuingCn] = useState(false);
 
   // Collect Balance Modal
   const [payModalInv, setPayModalInv] = useState<any | null>(null);
@@ -75,18 +109,31 @@ export const ReceptionBillingPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [summary, invList, payList, docList, procList] = await Promise.all([
+      const [summary, invList, payList, cnList, docList, procList, cfg] = await Promise.all([
         apiRequest<any>('/billing/summary/daily').catch(() => ({ total_collected: 0, balance_pending: 0 })),
         apiRequest<any[]>('/billing/invoices'),
         apiRequest<any[]>('/billing/payments').catch(() => []),
+        apiRequest<any[]>('/billing/credit-notes').catch(() => []),
         apiRequest<any[]>('/clinic/doctors').catch(() => []),
         apiRequest<any[]>('/procedures/catalogue').catch(() => []),
+        apiRequest<any>('/clinic/settings').catch(() => null),
       ]);
       setDailySummary(summary || { total_collected: 0, balance_pending: 0 });
       setInvoices(Array.isArray(invList) ? invList : []);
       setPayments(Array.isArray(payList) ? payList : []);
+      setCreditNotes(Array.isArray(cnList) ? cnList : []);
       setDoctors(Array.isArray(docList) ? docList : []);
       setProcedures(Array.isArray(procList) ? procList : []);
+      if (cfg) {
+        if (cfg.gst_mode === 'INTER_STATE') setSupplyType('INTER_STATE');
+        if (cfg.default_sac_code) {
+          setDefaultSac(cfg.default_sac_code);
+          setCustomHsn(cfg.default_sac_code);
+        }
+        const rate = Number(cfg.default_tax_rate ?? 0);
+        setDefaultTaxRate(rate);
+        setCustomGst(String(rate));
+      }
       if (Array.isArray(docList) && docList[0] && !invoiceDoctorId) {
         setInvoiceDoctorId(docList[0].id);
       }
@@ -110,6 +157,20 @@ export const ReceptionBillingPage: React.FC = () => {
     }
   }, []);
 
+  useEffect(() => {
+    if (!selectedPatient?.id) {
+      setPatientMembership(null);
+      setRedeemPoints('0');
+      return;
+    }
+    apiRequest<any[]>(`/loyalty/memberships?patient_id=${selectedPatient.id}`)
+      .then((rows) => {
+        const active = (Array.isArray(rows) ? rows : []).find((m) => m.status === 'ACTIVE');
+        setPatientMembership(active || null);
+      })
+      .catch(() => setPatientMembership(null));
+  }, [selectedPatient?.id]);
+
   const searchPatients = async (q: string) => {
     setPatientQuery(q);
     if (q.trim().length < 2) {
@@ -124,13 +185,21 @@ export const ReceptionBillingPage: React.FC = () => {
     }
   };
 
-  const addLineItem = (desc: string, price: number, itemType = 'PROCEDURE') => {
+  const addLineItem = (
+    desc: string,
+    price: number,
+    itemType = 'PROCEDURE',
+    hsnCode = defaultSac,
+    gstRate = defaultTaxRate,
+  ) => {
     setItems((prev) => [
       ...prev,
       {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         item_type: itemType,
         description: desc,
+        hsn_code: hsnCode || defaultSac,
+        gst_rate: Number(gstRate ?? defaultTaxRate),
         unit_price: price,
         quantity: 1,
         total: price,
@@ -138,54 +207,141 @@ export const ReceptionBillingPage: React.FC = () => {
     ]);
   };
 
+  const gstTotals = useMemo(
+    () =>
+      computeInvoiceGstTotals(
+        items.map((i) => ({
+          item_name: i.description,
+          item_type: i.item_type,
+          hsn_code: i.hsn_code,
+          quantity: i.quantity,
+          unit_price: i.unit_price,
+          gst_rate: i.gst_rate,
+        })),
+        { supplyType, headerDiscount: Number(invoiceDiscount || 0) },
+      ),
+    [items, supplyType, invoiceDiscount],
+  );
+
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPatient || items.length === 0) {
       notify('Select a patient and at least one billable item.', 'warning');
       return;
     }
+    if (!validateGstin(patientGstin)) {
+      notify('Invalid patient GSTIN format (15 alphanumeric characters).', 'warning');
+      return;
+    }
     setIsSaving(true);
     try {
-      const total = items.reduce((sum, i) => sum + i.total, 0);
+      const grandTotal = gstTotals.total_amount;
       const inv = await apiRequest<any>('/billing/invoices', {
         method: 'POST',
         body: JSON.stringify({
           patient_id: selectedPatient.id,
           doctor_id: invoiceDoctorId || null,
           invoice_date: getLocalTodayIso(),
-          tax_rate: 0.0,
-          notes: `Front-desk invoice (${paymentMethod})`,
+          due_date: dueDate || null,
+          discount_amount: Number(invoiceDiscount || 0),
+          tax_rate: gstTotals.effective_tax_rate,
+          supply_type: supplyType,
+          patient_gstin: patientGstin.trim().toUpperCase() || null,
+          place_of_supply: placeOfSupply.trim() || null,
+          notes: `Front-desk GST invoice (${paymentMethod})`,
           items: items.map((i) => ({
             item_type: i.item_type,
             item_name: i.description,
+            hsn_code: i.hsn_code || defaultSac,
+            gst_rate: Number(i.gst_rate ?? 0),
             unit_price: i.unit_price,
             quantity: i.quantity,
             discount_amount: 0,
-            tax_amount: 0,
-            total_price: i.total,
           })),
         }),
       });
-      if (collectNow && inv?.id && total > 0) {
+      if (collectNow && inv?.id && grandTotal > 0) {
         await apiRequest(`/billing/invoices/${inv.id}/payments`, {
           method: 'POST',
           body: JSON.stringify({
             invoice_id: inv.id,
-            amount: total,
+            amount: grandTotal,
             payment_method: paymentMethod,
             notes: 'Collected at reception billing',
           }),
         });
       }
-      notify(`Created invoice ${inv.invoice_number}`, 'success');
+      if (patientMembership?.id) {
+        const ptsRedeemed = Math.floor(Number(redeemPoints || 0));
+        if (ptsRedeemed > 0) {
+          await apiRequest('/loyalty/points', {
+            method: 'POST',
+            body: JSON.stringify({
+              membership_id: patientMembership.id,
+              transaction_type: 'REDEEM',
+              points: ptsRedeemed,
+              rupee_value: ptsRedeemed,
+              reference_type: 'Invoice',
+              description: `Redeemed on ${inv.invoice_number}`,
+            }),
+          }).catch(() => {});
+        }
+        const earned = calculateLoyaltyEarnPoints(grandTotal, patientMembership.points_multiplier || 1);
+        if (collectNow && earned > 0) {
+          await apiRequest('/loyalty/points', {
+            method: 'POST',
+            body: JSON.stringify({
+              membership_id: patientMembership.id,
+              transaction_type: 'EARN',
+              points: earned,
+              rupee_value: earned,
+              reference_type: 'Invoice',
+              description: `Earned from invoice ${inv.invoice_number}`,
+            }),
+          }).catch(() => {});
+        }
+      }
+      notify(`Created GST invoice ${inv.invoice_number} (₹${grandTotal.toLocaleString('en-IN')})`, 'success');
       setIsCreateOpen(false);
       setSelectedPatient(null);
+      setPatientMembership(null);
+      setRedeemPoints('0');
       setPatientQuery('');
+      setInvoiceDiscount('0');
+      setPatientGstin('');
       await loadBilling();
     } catch (err: any) {
       notify(err?.message || 'Unable to create invoice', 'error');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleIssueCreditNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cnTargetInv || Number(cnAmount) <= 0) {
+      notify('Enter a positive credit note amount.', 'warning');
+      return;
+    }
+    setIsIssuingCn(true);
+    try {
+      const res = await apiRequest<any>('/billing/credit-notes', {
+        method: 'POST',
+        body: JSON.stringify({
+          invoice_id: cnTargetInv.id,
+          total_amount: Number(cnAmount),
+          reason: cnReason.trim() || 'Invoice adjustment / refund',
+          refund_mode: cnRefundMode,
+          process_refund: cnProcessRefund,
+        }),
+      });
+      notify(`Issued credit note ${res?.credit_note?.credit_note_number || ''}`, 'success');
+      setCnTargetInv(null);
+      await loadBilling();
+    } catch (err: any) {
+      notify(err?.message || 'Failed to issue credit note', 'error');
+    } finally {
+      setIsIssuingCn(false);
     }
   };
 
@@ -270,9 +426,18 @@ export const ReceptionBillingPage: React.FC = () => {
     },
     {
       key: 'total',
-      header: 'Total',
+      header: 'Total (Incl. GST)',
       align: 'right',
-      render: (inv) => <span className="font-bold text-slate-900">₹{Number(inv.total_amount ?? 0).toLocaleString('en-IN')}</span>,
+      render: (inv) => (
+        <div>
+          <span className="font-bold text-slate-900">₹{Number(inv.total_amount ?? 0).toLocaleString('en-IN')}</span>
+          {Number(inv.tax_amount || 0) > 0 && (
+            <p className="text-[10px] font-mono text-slate-500">
+              GST ₹{Number(inv.tax_amount).toFixed(2)} ({inv.supply_type === 'INTER_STATE' ? 'IGST' : 'CGST+SGST'})
+            </p>
+          )}
+        </div>
+      ),
     },
     {
       key: 'balance',
@@ -299,7 +464,7 @@ export const ReceptionBillingPage: React.FC = () => {
       render: (inv) => {
         const due = Number(inv.balance_amount ?? 0);
         return (
-          <div className="inline-flex items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
             {due > 0 && inv.status !== 'PAID' && (
               <Button
                 size="sm"
@@ -315,10 +480,23 @@ export const ReceptionBillingPage: React.FC = () => {
               variant="outline"
               size="sm"
               leftIcon={<Printer className="w-3.5 h-3.5" />}
-              onClick={() => openAuthenticatedFile(`/billing/invoices/${inv.id}/pdf`, `receipt-${inv.invoice_number}.pdf`)}
+              onClick={() => openAuthenticatedFile(`/billing/invoices/${inv.id}/pdf`, `invoice-${inv.invoice_number}.pdf`)}
             >
-              Receipt
+              Tax Invoice
             </Button>
+            {inv.status !== 'REFUNDED' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                leftIcon={<RotateCcw className="w-3.5 h-3.5 text-amber-600" />}
+                onClick={() => {
+                  setCnTargetInv(inv);
+                  setCnAmount(String(Math.min(Number(inv.total_amount || 0), Number(inv.total_amount || 0) - Number(inv.refund_amount || 0))));
+                }}
+              >
+                Credit Note
+              </Button>
+            )}
           </div>
         );
       },
@@ -395,6 +573,43 @@ export const ReceptionBillingPage: React.FC = () => {
     },
   ];
 
+  const creditNoteColumns: DataColumn<any>[] = [
+    { key: 'cn', header: 'Credit Note #', render: (c) => <span className="font-mono font-bold text-slate-900">{c.credit_note_number}</span> },
+    { key: 'date', header: 'Date', render: (c) => <span className="font-mono text-xs">{c.credit_date}</span> },
+    {
+      key: 'inv',
+      header: 'Invoice & Patient',
+      render: (c) => (
+        <div>
+          <p className="font-bold text-slate-900">{c.patient_name}</p>
+          <p className="text-[11px] font-mono text-slate-500">Inv: {c.invoice_number}</p>
+        </div>
+      ),
+    },
+    { key: 'reason', header: 'Reason', render: (c) => <span className="text-xs text-slate-600">{c.reason}</span> },
+    {
+      key: 'amount',
+      header: 'Credit / Refund',
+      align: 'right',
+      render: (c) => <span className="font-mono font-bold text-amber-700">₹{Number(c.total_amount || 0).toLocaleString('en-IN')}</span>,
+    },
+    {
+      key: 'pdf',
+      header: 'PDF',
+      align: 'right',
+      render: (c) => (
+        <Button
+          size="sm"
+          variant="outline"
+          leftIcon={<Printer className="w-3.5 h-3.5" />}
+          onClick={() => openAuthenticatedFile(`/billing/credit-notes/${c.id}/pdf`, `credit-note-${c.credit_note_number}.pdf`)}
+        >
+          Credit Note PDF
+        </Button>
+      ),
+    },
+  ];
+
   const todayIso = getLocalTodayIso();
   const outstandingCount = invoices.filter((i) => Number(i.balance_amount ?? 0) > 0 && i.status !== 'PAID').length;
   const overdueInvoices = invoices.filter(
@@ -465,6 +680,7 @@ export const ReceptionBillingPage: React.FC = () => {
           items={[
             { id: 'invoices', label: 'Invoices & Balances', count: invoices.length },
             { id: 'payments', label: 'Payment History', count: payments.length },
+            { id: 'credit_notes', label: 'Credit Notes & Refunds', count: creditNotes.length },
           ]}
         />
         {tab === 'invoices' && (
@@ -481,7 +697,7 @@ export const ReceptionBillingPage: React.FC = () => {
         )}
       </FilterPanel>
 
-      {tab === 'invoices' ? (
+      {tab === 'invoices' && (
         <DataTable
           columns={invoiceColumns}
           rows={filteredInvoices}
@@ -492,7 +708,8 @@ export const ReceptionBillingPage: React.FC = () => {
           emptyTitle="No invoices match your filter"
           emptyAction={<Button onClick={() => setIsCreateOpen(true)}>Create First Invoice</Button>}
         />
-      ) : (
+      )}
+      {tab === 'payments' && (
         <DataTable
           columns={paymentColumns}
           rows={payments}
@@ -503,18 +720,29 @@ export const ReceptionBillingPage: React.FC = () => {
           emptyTitle="No payments recorded yet"
         />
       )}
+      {tab === 'credit_notes' && (
+        <DataTable
+          columns={creditNoteColumns}
+          rows={creditNotes}
+          rowKey={(c) => c.id}
+          loading={loading}
+          error={error}
+          onRetry={loadBilling}
+          emptyTitle="No GST credit notes or refunds issued yet"
+        />
+      )}
 
       {/* Create Invoice Modal */}
       <Modal
         isOpen={isCreateOpen}
         onClose={() => setIsCreateOpen(false)}
-        title="Create Patient Invoice"
+        title="Create GST Tax Invoice"
         size="lg"
         footer={
           <>
             <Button variant="outline" onClick={() => setIsCreateOpen(false)}>Cancel</Button>
             <Button type="submit" form="create-inv-form" loading={isSaving}>
-              {collectNow ? `Save & Collect ₹${subtotal.toLocaleString('en-IN')}` : 'Save Invoice'}
+              {collectNow ? `Save & Collect ₹${gstTotals.total_amount.toLocaleString('en-IN')}` : 'Save GST Invoice'}
             </Button>
           </>
         }
@@ -560,6 +788,44 @@ export const ReceptionBillingPage: React.FC = () => {
             )}
           </FormField>
 
+          {patientMembership && (
+            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <p className="font-bold text-indigo-950">
+                  Active Member: {patientMembership.plan_name} ({patientMembership.membership_number})
+                </p>
+                <p className="text-indigo-700">
+                  Balance: <strong>{patientMembership.points_balance} pts</strong> • Plan Discounts: Consult{' '}
+                  {patientMembership.consultation_discount_pct}% / Proc {patientMembership.procedure_discount_pct}%
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {Number(patientMembership.points_balance || 0) > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const rawSub = items.reduce((s, x) => s + Number(x.unit_price || 0) * Number(x.quantity || 1), 0);
+                      const red = calculatePointsRedemptionDiscount(
+                        patientMembership.points_balance,
+                        patientMembership.points_balance,
+                        rawSub,
+                      );
+                      if (red.pointsToRedeem > 0) {
+                        setRedeemPoints(String(red.pointsToRedeem));
+                        setInvoiceDiscount(String(Math.round(Number(invoiceDiscount || 0)) + red.rupeeDiscount));
+                        notify(`Applied ${red.pointsToRedeem} loyalty points (-₹${red.rupeeDiscount}).`, 'success');
+                      }
+                    }}
+                  >
+                    Redeem Max Points
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <FormField label="Doctor">
               <select
@@ -575,7 +841,15 @@ export const ReceptionBillingPage: React.FC = () => {
                 defaultValue=""
                 onChange={(e) => {
                   const p = procedures.find((item) => item.id === e.target.value);
-                  if (p) addLineItem(p.name, Number(p.base_price || p.price || 1500), 'PROCEDURE');
+                  if (p) {
+                    addLineItem(
+                      p.name,
+                      Number(p.base_price || p.price || 1500),
+                      'PROCEDURE',
+                      p.hsn_code || defaultSac,
+                      Number(p.gst_rate ?? defaultTaxRate),
+                    );
+                  }
                   e.target.value = '';
                 }}
                 className={INPUT_CONTROL_CLASS}
@@ -590,19 +864,70 @@ export const ReceptionBillingPage: React.FC = () => {
             </FormField>
           </div>
 
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <FormField label="GST Supply Type">
+              <select
+                value={supplyType}
+                onChange={(e) => setSupplyType(e.target.value as GstSupplyType)}
+                className={INPUT_CONTROL_CLASS}
+              >
+                <option value="INTRA_STATE">Intra-State (CGST + SGST)</option>
+                <option value="INTER_STATE">Inter-State (IGST)</option>
+              </select>
+            </FormField>
+            <FormField label="Patient GSTIN (Optional)">
+              <input
+                type="text"
+                value={patientGstin}
+                onChange={(e) => setPatientGstin(e.target.value.toUpperCase())}
+                placeholder="B2B GSTIN"
+                className={INPUT_CONTROL_CLASS}
+              />
+            </FormField>
+            <FormField label="Place of Supply">
+              <input
+                type="text"
+                value={placeOfSupply}
+                onChange={(e) => setPlaceOfSupply(e.target.value)}
+                placeholder="e.g. Maharashtra"
+                className={INPUT_CONTROL_CLASS}
+              />
+            </FormField>
+            <FormField label="Header Discount (₹)">
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={invoiceDiscount}
+                onChange={(e) => setInvoiceDiscount(e.target.value)}
+                className={INPUT_CONTROL_CLASS}
+              />
+            </FormField>
+          </div>
+
           <div className="flex flex-wrap items-end gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <div className="flex-1 min-w-[160px]">
+            <div className="flex-1 min-w-[140px]">
               <FormField label="Custom Service Item">
                 <input
                   type="text"
                   value={customDesc}
                   onChange={(e) => setCustomDesc(e.target.value)}
-                  placeholder="e.g. Dressing / Peel"
+                  placeholder="e.g. Chemical Peel"
                   className={INPUT_CONTROL_CLASS}
                 />
               </FormField>
             </div>
-            <div className="w-28">
+            <div className="w-24">
+              <FormField label="HSN/SAC">
+                <input
+                  type="text"
+                  value={customHsn}
+                  onChange={(e) => setCustomHsn(e.target.value)}
+                  className={INPUT_CONTROL_CLASS}
+                />
+              </FormField>
+            </div>
+            <div className="w-24">
               <FormField label="Fee (₹)">
                 <input
                   type="number"
@@ -613,12 +938,25 @@ export const ReceptionBillingPage: React.FC = () => {
                 />
               </FormField>
             </div>
+            <div className="w-24">
+              <FormField label="GST %">
+                <select
+                  value={customGst}
+                  onChange={(e) => setCustomGst(e.target.value)}
+                  className={INPUT_CONTROL_CLASS}
+                >
+                  {['0', '5', '12', '18', '28'].map((r) => (
+                    <option key={r} value={r}>{r}%</option>
+                  ))}
+                </select>
+              </FormField>
+            </div>
             <Button
               variant="outline"
               size="md"
               onClick={() => {
                 if (!customDesc.trim()) return;
-                addLineItem(customDesc.trim(), Number(customPrice) || 0, 'CUSTOM');
+                addLineItem(customDesc.trim(), Number(customPrice) || 0, 'CUSTOM', customHsn, Number(customGst || 0));
                 setCustomDesc('');
               }}
             >
@@ -628,9 +966,24 @@ export const ReceptionBillingPage: React.FC = () => {
 
           <div className="border border-slate-200 rounded-xl divide-y divide-slate-100">
             {items.map((item) => (
-              <div key={item.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-900">{item.description}</span>
-                <div className="flex items-center gap-3">
+              <div key={item.id} className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <span className="font-semibold text-slate-900">{item.description}</span>
+                  <span className="block text-[10px] font-mono text-slate-500">SAC/HSN: {item.hsn_code}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={String(item.gst_rate)}
+                    onChange={(e) => {
+                      const rate = Number(e.target.value);
+                      setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, gst_rate: rate } : x)));
+                    }}
+                    className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-mono bg-slate-50"
+                  >
+                    {['0', '5', '12', '18', '28'].map((r) => (
+                      <option key={r} value={r}>{r}% GST</option>
+                    ))}
+                  </select>
                   <span className="font-mono font-bold">₹{item.total.toLocaleString('en-IN')}</span>
                   <button
                     type="button"
@@ -643,28 +996,54 @@ export const ReceptionBillingPage: React.FC = () => {
                 </div>
               </div>
             ))}
-            <div className="px-3.5 py-2.5 bg-slate-50 flex justify-between text-sm font-bold text-slate-900">
-              <span>Invoice Total</span>
-              <span>₹{subtotal.toLocaleString('en-IN')}</span>
+            <div className="px-3.5 py-2.5 bg-slate-50 space-y-1 text-xs">
+              <div className="flex justify-between text-slate-600">
+                <span>Taxable Subtotal {Number(invoiceDiscount) > 0 ? `(After ₹${invoiceDiscount} Discount)` : ''}</span>
+                <span className="font-mono">₹{gstTotals.taxable_total.toLocaleString('en-IN')}</span>
+              </div>
+              {supplyType === 'INTER_STATE' ? (
+                <div className="flex justify-between text-slate-600">
+                  <span>IGST</span>
+                  <span className="font-mono">₹{gstTotals.igst_amount.toFixed(2)}</span>
+                </div>
+              ) : (
+                <div className="flex justify-between text-slate-600">
+                  <span>CGST (₹{gstTotals.cgst_amount.toFixed(2)}) + SGST (₹{gstTotals.sgst_amount.toFixed(2)})</span>
+                  <span className="font-mono">₹{gstTotals.tax_amount.toFixed(2)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-sm font-extrabold text-slate-900 pt-1 border-t border-slate-200">
+                <span>Invoice Grand Total</span>
+                <span>₹{gstTotals.total_amount.toLocaleString('en-IN')}</span>
+              </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
             <label className="flex items-center gap-2 text-xs font-semibold text-slate-800">
               <input type="checkbox" checked={collectNow} onChange={(e) => setCollectNow(e.target.checked)} />
-              <span>Collect payment immediately</span>
+              <span>Collect full payment immediately</span>
             </label>
-            {collectNow && (
-              <select
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value as any)}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
-              >
-                <option value="UPI">UPI</option>
-                <option value="Cash">Cash</option>
-                <option value="Credit Card">Card</option>
-              </select>
-            )}
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                title="Optional Due Date"
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs"
+              />
+              {collectNow && (
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value as any)}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold"
+                >
+                  <option value="UPI">UPI</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Credit Card">Card</option>
+                </select>
+              )}
+            </div>
           </div>
         </form>
       </Modal>
@@ -705,6 +1084,63 @@ export const ReceptionBillingPage: React.FC = () => {
               <option value="Credit Card">Card</option>
             </select>
           </FormField>
+        </form>
+      </Modal>
+
+      {/* Credit Note & Refund Modal */}
+      <Modal
+        isOpen={Boolean(cnTargetInv)}
+        onClose={() => setCnTargetInv(null)}
+        title={`Issue GST Credit Note — ${cnTargetInv?.invoice_number || ''}`}
+        subtitle={`Patient: ${cnTargetInv?.patient_name || ''} • Invoice Total: ₹${Number(cnTargetInv?.total_amount || 0).toLocaleString('en-IN')}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setCnTargetInv(null)}>Cancel</Button>
+            <Button type="submit" form="issue-cn-form" loading={isIssuingCn}>Issue Credit Note</Button>
+          </>
+        }
+      >
+        <form id="issue-cn-form" onSubmit={handleIssueCreditNote} className="space-y-4">
+          <FormField label="Credit / Refund Amount (₹)" required>
+            <input
+              type="number"
+              required
+              min={1}
+              step="0.01"
+              value={cnAmount}
+              onChange={(e) => setCnAmount(e.target.value)}
+              className={INPUT_CONTROL_CLASS}
+            />
+          </FormField>
+          <FormField label="Refund Mode">
+            <select
+              value={cnRefundMode}
+              onChange={(e) => setCnRefundMode(e.target.value as any)}
+              className={INPUT_CONTROL_CLASS}
+            >
+              <option value="UPI">UPI Refund</option>
+              <option value="Cash">Cash Refund</option>
+              <option value="Credit Card">Card Reversal</option>
+            </select>
+          </FormField>
+          <FormField label="Reason for Credit / Refund" required>
+            <input
+              type="text"
+              required
+              value={cnReason}
+              onChange={(e) => setCnReason(e.target.value)}
+              className={INPUT_CONTROL_CLASS}
+            />
+          </FormField>
+          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={cnProcessRefund}
+              onChange={(e) => setCnProcessRefund(e.target.checked)}
+            />
+            <span>Record immediate cash/UPI refund payout in payment ledger</span>
+          </label>
         </form>
       </Modal>
     </div>

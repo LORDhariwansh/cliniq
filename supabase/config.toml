@@ -17,3 +17,9 @@ verify_jwt = false
 
 [functions.public-portal]
 verify_jwt = false
+
+[functions.ai-clinical-scribe]
+verify_jwt = true
+
+[functions.backup-manager]
+verify_jwt = false

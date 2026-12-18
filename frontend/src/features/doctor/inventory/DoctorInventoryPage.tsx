@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Boxes, Clock, Package, Plus, RefreshCw } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { AlertTriangle, Boxes, Clock, Edit3, Package, Pill, Plus, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../../../lib/api';
 import { FormField, INPUT_CONTROL_CLASS } from '../../../components/forms/FormField';
 import { FilterPanel } from '../../../components/shared/FilterPanel';
@@ -12,16 +13,30 @@ import { Modal } from '../../../components/ui/Modal';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { Tabs } from '../../../components/ui/Tabs';
 import { useToast } from '../../../components/ui/ToastNotification';
+import {
+  MedicineCatalogueModal,
+  SuppliersPanel,
+} from './SuppliersAndCatalogueModals';
 
 export const DoctorInventoryPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { notify } = useToast();
-  const [tab, setTab] = useState<'MEDICINES' | 'BATCHES' | 'ALERTS' | 'USAGE' | 'LEDGER' | 'PURCHASE_ORDERS'>('MEDICINES');
+  const initialTab = searchParams.get('tab');
+  const [tab, setTab] = useState<'MEDICINES' | 'BATCHES' | 'SUPPLIERS' | 'ALERTS' | 'USAGE' | 'LEDGER' | 'PURCHASE_ORDERS'>(
+    initialTab === 'SUPPLIERS' || initialTab === 'BATCHES' || initialTab === 'ALERTS' || initialTab === 'PURCHASE_ORDERS'
+      ? initialTab
+      : 'MEDICINES',
+  );
   const [search, setSearch] = useState('');
   const [medicines, setMedicines] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
+  const [suppliers, setSuppliers] = useState<any[]>([]);
   const [usageRows, setUsageRows] = useState<any[]>([]);
   const [txRows, setTxRows] = useState<any[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
+  const [isMedModalOpen, setIsMedModalOpen] = useState(false);
+  const [editingMed, setEditingMed] = useState<any | null>(null);
+  const [poSupplierId, setPoSupplierId] = useState('');
   const [alerts, setAlerts] = useState<{
     low_stock: any[];
     near_expiry: any[];
@@ -61,9 +76,10 @@ export const DoctorInventoryPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [mData, bData, aData, uData, txData, poData] = await Promise.all([
+      const [mData, bData, sData, aData, uData, txData, poData] = await Promise.all([
         apiRequest<any[]>('/inventory/medicines'),
         apiRequest<any[]>('/inventory/batches'),
+        apiRequest<any[]>('/inventory/suppliers').catch(() => []),
         apiRequest<any>('/inventory/alerts'),
         apiRequest<any[]>('/inventory/usage').catch(() => []),
         apiRequest<any[]>('/inventory/transactions').catch(() => []),
@@ -71,12 +87,16 @@ export const DoctorInventoryPage: React.FC = () => {
       ]);
       setMedicines(Array.isArray(mData) ? mData : []);
       setBatches(Array.isArray(bData) ? bData : []);
+      setSuppliers(Array.isArray(sData) ? sData : []);
       setAlerts(aData || { low_stock: [], near_expiry: [], total_alerts: 0 });
       setUsageRows(Array.isArray(uData) ? uData : []);
       setTxRows(Array.isArray(txData) ? txData : []);
       setPurchaseOrders(Array.isArray(poData) ? poData : []);
       if (Array.isArray(mData) && mData[0] && !batchForm.medicine_id) {
         setBatchForm((p) => ({ ...p, medicine_id: mData[0].id }));
+      }
+      if (Array.isArray(sData) && sData[0] && !poSupplierId) {
+        setPoSupplierId(sData[0].id);
       }
     } catch (err: any) {
       setError(err?.message || 'Unable to load inventory data');
@@ -96,6 +116,7 @@ export const DoctorInventoryPage: React.FC = () => {
       await apiRequest('/inventory/purchase-orders', {
         method: 'POST',
         body: JSON.stringify({
+          supplier_id: poSupplierId || null,
           status: 'SUGGESTED_DRAFT',
           notes: 'Generated from Low-Stock Reorder Suggestions (requires explicit approval before ordering)',
           items: low.map((m: any) => ({
@@ -104,7 +125,7 @@ export const DoctorInventoryPage: React.FC = () => {
             current_stock: m.current_stock ?? 0,
             reorder_level: m.reorder_level ?? 10,
             quantity: m.suggested_reorder_qty ?? 20,
-            unit_cost: 0,
+            unit_cost: Number(m.purchase_price || 0),
           })),
         }),
       });
@@ -207,8 +228,29 @@ export const DoctorInventoryPage: React.FC = () => {
         <div>
           <p className="font-bold text-slate-900">{m.name}</p>
           <p className="text-[11px] text-slate-500">
-            {m.generic_name} • {m.brand_name || 'Standard'} ({m.dosage_form})
+            {m.generic_name} • {m.brand_name || 'Standard'} ({m.dosage_form}){m.manufacturer ? ` • ${m.manufacturer}` : ''}
           </p>
+        </div>
+      ),
+    },
+    {
+      key: 'tax',
+      header: 'HSN / GST',
+      render: (m) => (
+        <div className="font-mono text-xs text-slate-700">
+          <span>HSN {m.hsn_code || '3004'}</span>
+          <span className="block text-[11px] text-slate-500">GST {Number(m.gst_rate ?? 12)}%</span>
+        </div>
+      ),
+    },
+    {
+      key: 'pricing',
+      header: 'Buy / MRP',
+      align: 'right',
+      render: (m) => (
+        <div className="font-mono text-xs">
+          <span className="font-bold text-slate-900">MRP ₹{Number(m.selling_price || 0).toFixed(2)}</span>
+          <span className="block text-[11px] text-slate-500">Cost ₹{Number(m.purchase_price || 0).toFixed(2)}</span>
         </div>
       ),
     },
@@ -228,8 +270,26 @@ export const DoctorInventoryPage: React.FC = () => {
     },
     {
       key: 'reorder',
-      header: 'Reorder Level',
+      header: 'Reorder',
       render: (m) => <span className="font-mono text-xs text-slate-600">{m.reorder_level ?? 10}</span>,
+    },
+    {
+      key: 'actions',
+      header: 'Edit',
+      align: 'right',
+      render: (m) => (
+        <Button
+          size="sm"
+          variant="outline"
+          leftIcon={<Edit3 className="w-3.5 h-3.5" />}
+          onClick={() => {
+            setEditingMed(m);
+            setIsMedModalOpen(true);
+          }}
+        >
+          Edit
+        </Button>
+      ),
     },
   ];
 
@@ -362,6 +422,17 @@ export const DoctorInventoryPage: React.FC = () => {
             <Button variant="outline" size="sm" leftIcon={<RefreshCw className="w-3.5 h-3.5" />} onClick={loadInventory}>
               Refresh
             </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={<Pill className="w-3.5 h-3.5" />}
+              onClick={() => {
+                setEditingMed(null);
+                setIsMedModalOpen(true);
+              }}
+            >
+              Add Medicine
+            </Button>
             {(alerts.low_stock || []).length > 0 && (
               <Button variant="outline" size="sm" loading={isCreatingPo} onClick={handleCreateDraftPo}>
                 Generate Reorder Draft PO
@@ -390,10 +461,14 @@ export const DoctorInventoryPage: React.FC = () => {
       >
         <Tabs
           activeId={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            setTab(next);
+            setSearchParams(next === 'MEDICINES' ? {} : { tab: next });
+          }}
           items={[
-            { id: 'MEDICINES', label: 'Products & Stock', count: medicines.length },
+            { id: 'MEDICINES', label: 'Catalogue & Stock', count: medicines.length },
             { id: 'BATCHES', label: 'Batches & Expiry', count: batches.length },
+            { id: 'SUPPLIERS', label: 'Suppliers & Ledger', count: suppliers.length },
             { id: 'ALERTS', label: 'Stock & Expiry Alerts', count: alerts.total_alerts },
             { id: 'PURCHASE_ORDERS', label: 'Purchase Orders', count: purchaseOrders.length },
             { id: 'LEDGER', label: 'Stock Ledger', count: txRows.length },
@@ -404,6 +479,9 @@ export const DoctorInventoryPage: React.FC = () => {
 
       {tab === 'MEDICINES' && (
         <DataTable columns={medColumns} rows={filteredMeds} rowKey={(r) => r.id} loading={loading} error={error} onRetry={loadInventory} emptyTitle="No medicines registered yet" />
+      )}
+      {tab === 'SUPPLIERS' && (
+        <SuppliersPanel suppliers={suppliers} loading={loading} onRefresh={loadInventory} />
       )}
       {tab === 'BATCHES' && (
         <DataTable columns={batchColumns} rows={batches} rowKey={(r) => r.id} loading={loading} error={error} onRetry={loadInventory} emptyTitle="No active stock batches" />
@@ -418,9 +496,23 @@ export const DoctorInventoryPage: React.FC = () => {
         <div className="space-y-4">
           <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
             <span>Suggested Purchase Orders require explicit staff approval before supplier ordering (never auto-ordered).</span>
-            <Button size="sm" loading={isCreatingPo} onClick={handleCreateDraftPo}>
-              Create Suggested PO from Low Stock
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {suppliers.length > 0 && (
+                <select
+                  value={poSupplierId}
+                  onChange={(e) => setPoSupplierId(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-blue-200 bg-white text-xs font-semibold text-slate-800"
+                >
+                  <option value="">Default Supplier</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+              )}
+              <Button size="sm" loading={isCreatingPo} onClick={handleCreateDraftPo}>
+                Create Suggested PO from Low Stock
+              </Button>
+            </div>
           </div>
           {purchaseOrders.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-xs text-slate-500">
@@ -609,6 +701,12 @@ export const DoctorInventoryPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+      <MedicineCatalogueModal
+        isOpen={isMedModalOpen}
+        onClose={() => setIsMedModalOpen(false)}
+        initial={editingMed}
+        onSaved={loadInventory}
+      />
     </div>
   );
 };

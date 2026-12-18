@@ -20,6 +20,9 @@ const DoctorLogin = lazy(() =>
 const AdminLogin = lazy(() =>
   import('./pages/admin/AdminLogin').then((m) => ({ default: m.AdminLogin })),
 );
+const PharmacistLogin = lazy(() =>
+  import('./pages/pharmacist/PharmacistLogin').then((m) => ({ default: m.PharmacistLogin })),
+);
 const ResetPasswordPage = lazy(() =>
   import('./pages/ResetPassword').then((m) => ({ default: m.ResetPasswordPage })),
 );
@@ -32,6 +35,23 @@ const PublicCheckinPage = lazy(() =>
 const PublicFeedbackPage = lazy(() =>
   import('./pages/PublicFeedbackPage').then((m) => ({ default: m.PublicFeedbackPage })),
 );
+const PublicBookingPage = lazy(() =>
+  import('./pages/PublicBookingPage').then((m) => ({ default: m.PublicBookingPage })),
+);
+const PatientPortalLoginPage = lazy(() =>
+  import('./pages/PatientPortalLoginPage').then((m) => ({ default: m.PatientPortalLoginPage })),
+);
+const PatientPortalPage = lazy(() =>
+  import('./pages/PatientPortalPage').then((m) => ({ default: m.PatientPortalPage })),
+);
+const PublicTelemedicineJoinPage = lazy(() =>
+  import('./pages/PublicTelemedicineJoinPage').then((m) => ({ default: m.PublicTelemedicineJoinPage })),
+);
+const TelemedicineWorkspacePage = lazy(() =>
+  import('./features/telemedicine/TelemedicineWorkspacePage').then((m) => ({
+    default: m.TelemedicineWorkspacePage,
+  })),
+);
 
 // Role Shells (Lazy split by portal)
 const ReceptionShell = lazy(() =>
@@ -42,6 +62,12 @@ const DoctorShell = lazy(() =>
 );
 const AdminShell = lazy(() =>
   import('./components/layout/AdminShell').then((m) => ({ default: m.AdminShell })),
+);
+const PharmacistShell = lazy(() =>
+  import('./components/layout/PharmacistShell').then((m) => ({ default: m.PharmacistShell })),
+);
+const PharmacyPosPage = lazy(() =>
+  import('./features/pharmacy/PharmacyPosPage').then((m) => ({ default: m.PharmacyPosPage })),
 );
 
 // Reception Portal Features
@@ -88,6 +114,31 @@ const ReceptionSettingsPage = lazy(() =>
 const WhatsAppOperationsPage = lazy(() =>
   import('./features/whatsapp/WhatsAppOperationsPage').then((m) => ({
     default: m.WhatsAppOperationsPage,
+  })),
+);
+const LabReportsPage = lazy(() =>
+  import('./features/labs/LabReportsPage').then((m) => ({
+    default: m.LabReportsPage,
+  })),
+);
+const BranchesManagementPage = lazy(() =>
+  import('./features/branches/BranchesManagementPage').then((m) => ({
+    default: m.BranchesManagementPage,
+  })),
+);
+const LoyaltyMembershipPage = lazy(() =>
+  import('./features/loyalty/LoyaltyMembershipPage').then((m) => ({
+    default: m.LoyaltyMembershipPage,
+  })),
+);
+const ClinicGovernancePage = lazy(() =>
+  import('./features/governance/ClinicGovernancePage').then((m) => ({
+    default: m.ClinicGovernancePage,
+  })),
+);
+const BackupAndOfflineCenterPage = lazy(() =>
+  import('./features/backup/BackupAndOfflineCenterPage').then((m) => ({
+    default: m.BackupAndOfflineCenterPage,
   })),
 );
 
@@ -174,7 +225,13 @@ const ReceptionGuard: React.FC<{ children: React.ReactNode }> = ({ children }) =
   const { isAuthenticated, isLoading, userType, hasRole } = useAuth();
   if (isLoading) return <LoadingScreen message="Accessing Reception Desk..." />;
   if (!isAuthenticated || userType !== 'CLINIC') return <Navigate to="/reception/login" replace />;
-  if (!hasRole('RECEPTIONIST') && !hasRole('ADMIN')) return <Navigate to="/doctor/dashboard" replace />;
+  const isClinicDeskAllowed = hasRole('RECEPTIONIST') || hasRole('ADMIN') || hasRole('ACCOUNTANT');
+  if (!isClinicDeskAllowed && hasRole('DOCTOR')) {
+    return <Navigate to="/doctor/dashboard" replace />;
+  }
+  if (!isClinicDeskAllowed && hasRole('PHARMACIST')) {
+    return <Navigate to="/pharmacist/pos" replace />;
+  }
   return <>{children}</>;
 };
 
@@ -183,6 +240,14 @@ const DoctorGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   if (isLoading) return <LoadingScreen message="Opening Doctor Consultation Suite..." />;
   if (!isAuthenticated || userType !== 'CLINIC') return <Navigate to="/doctor/login" replace />;
   if (!hasRole('DOCTOR') && !hasRole('ADMIN')) return <Navigate to="/reception/dashboard" replace />;
+  return <>{children}</>;
+};
+
+const PharmacistGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, isLoading, userType, hasRole } = useAuth();
+  if (isLoading) return <LoadingScreen message="Opening Pharmacy Counter..." />;
+  if (!isAuthenticated || userType !== 'CLINIC') return <Navigate to="/pharmacist/login" replace />;
+  if (!hasRole('PHARMACIST') && !hasRole('ADMIN')) return <Navigate to="/reception/dashboard" replace />;
   return <>{children}</>;
 };
 
@@ -216,6 +281,9 @@ const RootDispatcher: React.FC = () => {
   if (!isAuthenticated) return <Navigate to="/reception/login" replace />;
 
   if (userType === 'VENDOR') return <Navigate to="/admin/overview" replace />;
+  if (portal === 'PHARMACIST' || (hasRole('PHARMACIST') && !hasRole('DOCTOR') && !hasRole('RECEPTIONIST'))) {
+    return <Navigate to="/pharmacist/pos" replace />;
+  }
   if (portal === 'DOCTOR' || hasRole('DOCTOR')) return <Navigate to="/doctor/dashboard" replace />;
   return <Navigate to="/reception/dashboard" replace />;
 };
@@ -237,11 +305,19 @@ export const App: React.FC = () => {
                     {/* 1. SEPARATE ROLE LOGINS & ACCOUNT RECOVERY */}
                     <Route path="/reception/login" element={<ReceptionLogin />} />
                     <Route path="/doctor/login" element={<DoctorLogin />} />
+                    <Route path="/pharmacist/login" element={<PharmacistLogin />} />
                     <Route path="/admin/login" element={<AdminLogin />} />
                     <Route path="/reset-password" element={<ResetPasswordPage />} />
                     <Route path="/onboarding" element={<OnboardingWizard />} />
                     <Route path="/checkin/:token" element={<PublicCheckinPage />} />
                     <Route path="/feedback/:token" element={<PublicFeedbackPage />} />
+                    <Route path="/book" element={<PublicBookingPage />} />
+                    <Route path="/book/:clinicSlug" element={<PublicBookingPage />} />
+                    <Route path="/patient/login" element={<PatientPortalLoginPage />} />
+                    <Route path="/patient/:clinicSlug/login" element={<PatientPortalLoginPage />} />
+                    <Route path="/patient" element={<PatientPortalPage />} />
+                    <Route path="/patient/portal" element={<PatientPortalPage />} />
+                    <Route path="/telemedicine/join/:token" element={<PublicTelemedicineJoinPage />} />
                     <Route path="/login" element={<Navigate to="/reception/login" replace />} />
 
                     {/* 2. RECEPTIONIST DASHBOARD ROUTE TREE (/reception/*) */}
@@ -262,11 +338,18 @@ export const App: React.FC = () => {
                       <Route path="patients" element={<ReceptionPatientsPage />} />
                       <Route path="billing" element={<ReceptionBillingPage />} />
                       <Route path="documents" element={<DocumentsWorkspacePage />} />
+                      <Route path="labs" element={<LabReportsPage />} />
                       <Route path="prescriptions" element={<Navigate to="/reception/documents" replace />} />
                       <Route path="follow-ups" element={<FollowUpsPage />} />
                       <Route path="followups" element={<Navigate to="/reception/follow-ups" replace />} />
                       <Route path="whatsapp" element={<WhatsAppOperationsPage />} />
+                      <Route path="telemedicine" element={<TelemedicineWorkspacePage />} />
                       <Route path="whatsapp-ai" element={<Navigate to="/reception/whatsapp" replace />} />
+                      <Route path="branches" element={<BranchesManagementPage />} />
+                      <Route path="loyalty" element={<LoyaltyMembershipPage />} />
+                      <Route path="governance" element={<ClinicGovernancePage />} />
+                      <Route path="backups" element={<BackupAndOfflineCenterPage />} />
+                      <Route path="reports" element={<DoctorReportsPage />} />
                       <Route path="settings" element={<ReceptionSettingsPage />} />
                     </Route>
 
@@ -289,10 +372,32 @@ export const App: React.FC = () => {
                       <Route path="procedures" element={<ProceduresPage />} />
                       <Route path="patients" element={<DoctorPatientsPage />} />
                       <Route path="documents" element={<DocumentsWorkspacePage />} />
+                      <Route path="labs" element={<LabReportsPage />} />
                       <Route path="inventory" element={<DoctorInventoryPage />} />
+                      <Route path="pharmacy-pos" element={<PharmacyPosPage />} />
+                      <Route path="telemedicine" element={<TelemedicineWorkspacePage />} />
                       <Route path="reports" element={<DoctorReportsPage />} />
+                      <Route path="branches" element={<BranchesManagementPage />} />
+                      <Route path="loyalty" element={<LoyaltyMembershipPage />} />
+                      <Route path="governance" element={<ClinicGovernancePage />} />
+                      <Route path="backups" element={<BackupAndOfflineCenterPage />} />
                       <Route path="whatsapp-ai" element={<Navigate to="/doctor/dashboard" replace />} />
                       <Route path="settings" element={<DoctorSettingsPage />} />
+                    </Route>
+
+                    {/* 3B. PHARMACIST PORTAL ROUTE TREE (/pharmacist/*) */}
+                    <Route
+                      path="/pharmacist"
+                      element={
+                        <PharmacistGuard>
+                          <PharmacistShell />
+                        </PharmacistGuard>
+                      }
+                    >
+                      <Route index element={<Navigate to="/pharmacist/pos" replace />} />
+                      <Route path="pos" element={<PharmacyPosPage />} />
+                      <Route path="inventory" element={<DoctorInventoryPage />} />
+                      <Route path="reports" element={<DoctorReportsPage />} />
                     </Route>
 
                     {/* 4. VENDOR SUPER ADMIN ROUTE TREE (/admin/*) */}

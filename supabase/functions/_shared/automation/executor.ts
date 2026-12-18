@@ -670,6 +670,14 @@ export async function executePendingAutomationJobs(
         messageText = `Hello ${payload.patient_name || "Patient"}, warm reminder from ${clinicName} that your follow-up consultation is due today (${payload.due_date || ""}). Reply BOOK to schedule your preferred slot anytime. Reply STOP to opt out.`;
       } else if (job.rule_key === "payment.overdue.reminder") {
         messageText = `Polite reminder from ${clinicName}: Hello ${payload.patient_name || "Patient"}, invoice ${payload.invoice_number || ""} has an outstanding balance of ₹${Number(payload.balance_amount ?? 0).toLocaleString("en-IN")} (due ${payload.due_date || ""}). Please contact front desk for payment assistance or receipt. Reply STOP to opt out.`;
+      } else if (job.action_type === "NO_SHOW_PREVENTIVE_REMINDER") {
+        messageText = `Confirmation check from ${clinicName}: Hello ${payload.patient_name || "Patient"}, your visit with ${payload.doctor_name || "your doctor"} is scheduled for ${payload.appointment_date || ""} at ${String(payload.start_time || "").slice(0, 5)} (Token #${payload.token_number || "-"}). Reply YES to confirm or RESCHEDULE to pick another time. Reply STOP to opt out.`;
+      } else if (job.action_type === "TELEMEDICINE_LINK") {
+        messageText = `Video consultation ready at ${clinicName}: Hello ${payload.patient_name || "Patient"}, your teleconsultation (${payload.room_code || "Video Room"}) with ${payload.doctor_name || "your doctor"} is scheduled for ${payload.appointment_date || ""} at ${String(payload.start_time || "").slice(0, 5)}. Review consent & join securely here: ${payload.join_url || `${appBaseUrl.replace(/\/$/, "")}/patient`}`;
+      } else if (job.action_type === "LAB_REPORT_READY") {
+        messageText = `Hello ${payload.patient_name || "Patient"}, your lab test report from ${clinicName} has been reviewed by the doctor and is ready to view/download in your Patient Portal. Reply STOP to opt out.`;
+      } else if (job.action_type === "MEMBERSHIP_EXPIRY_REMINDER") {
+        messageText = `Hello ${payload.patient_name || "Patient"}, your ${payload.plan_name || "CLINIQ Care"} membership at ${clinicName} is valid until ${payload.expiry_date || "soon"}. Contact reception to renew and retain your loyalty points (${payload.points_balance ?? 0} pts). Reply STOP to opt out.`;
       } else {
         messageText = `Update from ${clinicName}: please contact our front desk for details.`;
       }

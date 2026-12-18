@@ -3,14 +3,20 @@ import { Outlet, useNavigate } from 'react-router-dom';
 import {
   BellRing,
   Bot,
+  Building2,
   Calendar,
   Clock,
+  Crown,
+  DatabaseBackup,
+  FlaskConical,
   FolderOpen,
   LayoutDashboard,
   Plus,
   Receipt,
   Settings,
+  ShieldCheck,
   Users,
+  Video,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { apiRequest } from '../../lib/api';
@@ -20,7 +26,7 @@ import { AppSidebar, SidebarNavSection } from './AppSidebar';
 import { Button } from '../ui/Button';
 
 export const ReceptionShell: React.FC = () => {
-  const { user, logout } = useAuth();
+  const { user, logout, hasRole } = useAuth();
   const navigate = useNavigate();
   const [showAbout, setShowAbout] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -101,6 +107,7 @@ export const ReceptionShell: React.FC = () => {
       items: [
         { name: 'Waiting Room', path: '/reception/waiting-room', icon: Clock, badge: 'Live', badgeTone: 'amber' },
         { name: 'Appointments', path: '/reception/appointments', icon: Calendar },
+        { name: 'Telemedicine', path: '/reception/telemedicine', icon: Video },
         { name: 'Patients', path: '/reception/patients', icon: Users },
         { name: 'Follow-ups', path: '/reception/follow-ups', icon: BellRing },
       ],
@@ -109,7 +116,9 @@ export const ReceptionShell: React.FC = () => {
       title: 'Finance & Docs',
       items: [
         { name: 'Billing', path: '/reception/billing', icon: Receipt },
+        { name: 'Loyalty & Plans', path: '/reception/loyalty', icon: Crown },
         { name: 'Documents', path: '/reception/documents', icon: FolderOpen },
+        { name: 'Lab Reports', path: '/reception/labs', icon: FlaskConical },
       ],
     },
     {
@@ -121,7 +130,14 @@ export const ReceptionShell: React.FC = () => {
     },
     {
       title: 'Configuration',
-      items: [{ name: 'Settings', path: '/reception/settings', icon: Settings }],
+      items: [
+        { name: 'Branches', path: '/reception/branches', icon: Building2 },
+        ...(hasRole('ADMIN')
+          ? [{ name: 'Staff & Audit Logs', path: '/reception/governance', icon: ShieldCheck }]
+          : []),
+        { name: 'Backup & Offline', path: '/reception/backups', icon: DatabaseBackup },
+        { name: 'Settings', path: '/reception/settings', icon: Settings },
+      ],
     },
   ];
 

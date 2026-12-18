@@ -1,96 +1,65 @@
-# Ponytail Dermatology Clinic Management System
-## Offline-First Windows Desktop Healthcare Platform
+# CLINIQ by AI VARSH
+### Smart Clinic Management. Simplified.
 
-Ponytail is a clinical management platform purpose-built for dermatology, trichology, and cosmetology clinics. Engineered as an **offline-first Windows desktop application**, it ensures essential healthcare operations—patient records, appointment scheduling, dermatological EMR, digital prescriptions, billing, and pharmacy inventory—continue uninterrupted without an internet connection.
-
----
-
-### Core Highlights
-
-- **Offline-First Architecture**: Operates locally on a dedicated PostgreSQL database cluster with zero reliance on cloud availability for core clinical encounters.
-- **Dermatology-Focused EMR**: Structured dermatological assessments (Fitzpatrick phototypes, lesion morphology, visual body diagrams, clinical photography).
-- **Transaction-Safe Billing & Pharmacy**: Sequential invoice numbering, partial/split payments (Cash, UPI, Card), batch-level medicine stock deduction, and expiry tracking.
-- **Centralized Communication Queue**: Outbound WhatsApp Cloud API and SMS event dispatcher with durable database-backed offline job queuing.
-- **Granular RBAC & Security**: Role-based permissions (Administrator, Doctor, Receptionist, Pharmacist) with tamper-evident audit logging for every clinical and financial change.
+CLINIQ is a production-grade clinic management SaaS and Windows desktop application engineered for Indian clinics (Dermatology, Trichology, Aesthetics, and Multi-Specialty OPDs), powered by React 19, TypeScript, Tailwind CSS, Tauri 2, Supabase (PostgreSQL, Auth, Realtime, Storage, Edge Functions), Google Gemini API, and Meta WhatsApp Cloud API.
 
 ---
 
-### Technology Stack
+## Core Capabilities
 
-- **Desktop Shell**: Tauri 2 (Rust / Windows WebView2 runtime)
-- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS, Lucide Icons, TanStack Query, React Router
-- **Backend API**: Python 3.14+, FastAPI, Pydantic v2, SQLAlchemy 2, Alembic
-- **Database**: PostgreSQL 18 with ACID transactions, UUID keys, and soft deletion
-- **PDF Generation**: ReportLab for prescription and invoice printouts (A4 & 80mm thermal)
-
----
-
-### Quick Start (Windows)
-
-#### 1. One-Click Development Launch
-Double-click `start-dev.bat` or run in PowerShell:
-```powershell
-.\start-dev.bat
-```
-This automatically:
-1. Initializes and launches the dedicated PostgreSQL cluster on port 5433.
-2. Applies Alembic database migrations and seeds initial clinic data.
-3. Starts the FastAPI backend server on `http://127.0.0.1:8000`.
-4. Starts the Vite React UI on `http://localhost:5173`.
-5. Launches your default browser to the clinic login screen.
-
-#### 2. Default Login Credentials
-- **Clinic Administrator / Dermatologist**:
-  - Username: `admin`
-  - Password: `admin123`
-  - Quick PIN: `1234`
-- **Front-Desk Receptionist**:
-  - Username: `reception`
-  - Password: `reception123`
-  - Quick PIN: `0000`
+- **Clinical EMR & Multilingual Prescriptions:** Structured SOAP notes & vitals, normalized medical history & real-time drug allergy warnings, interactive anatomical BodyMap & clinical photography, custom A4/A5 prescription templates, English/Hindi/Marathi Unicode PDF generation, and full Lab Requisition & Results workflow.
+- **Pharmacy, Suppliers & Indian GST Billing:** Dedicated Pharmacist Portal (`/pharmacist/pos`), FEFO non-expired batch selection, automatic stock deduction & restock returns, supplier payable ledger, medicine catalogue with HSN codes, intra-state CGST+SGST & inter-state IGST billing, credit notes, expense ledger, and P&L / GSTR-ready financial analytics.
+- **Public Online Booking, Patient Portal & Document OCR:** Passwordless OTP booking (`/book`), self-service reschedule/cancel, Patient Portal (`/patient`) with DPDP consent controls & PDF downloads, and camera document scanning + on-device Tesseract OCR indexing.
+- **Multi-Branch, Doctor Analytics, Loyalty & Governance:** Branch rosters and Consolidated Owner Dashboard (`/reception/branches`), Doctor Performance KPIs, Patient Memberships/Loyalty Points & Referrals (`/reception/loyalty`), granular custom RBAC roles including `ACCOUNTANT`, `login_sessions` tracking, and append-only Audit Log Viewer (`/reception/governance`).
+- **AI Clinical Scribe, No-Show Prediction & Telemedicine:** Consent-gated & PHI-redacted AI Medical Documentation Assistant (`ai-clinical-scribe`), behavioral AI No-Show Predictor with preventive WhatsApp reminders, encrypted P2P WebRTC Telemedicine signaled over Supabase Realtime (`/doctor/telemedicine`, `/telemedicine/join/:token`), and 24/7 Meta WhatsApp AI automation engine.
+- **Cloud Backup, Verified Restore & Offline Mode:** Automated AES-256-GCM cloud backups to locked private storage (`backup-manager`), SHA-256 verified restore with automatic pre-restore rollback snapshots (`/reception/backups`), and IndexedDB local read-cache + idempotent outbox synchronization with clinical conflict detection.
 
 ---
 
-### Project Structure
+## Technology Stack
 
-```
+- **Frontend Web & Desktop UI:** React 19, TypeScript, Vite 6, Tailwind CSS, Lucide Icons, jsPDF, Tesseract.js
+- **Desktop Wrapper:** Tauri 2 (Windows NSIS installer via `frontend/src-tauri/`)
+- **Backend & Database:** Supabase Cloud (PostgreSQL 17 with Row-Level Security, Supabase Auth, Realtime Broadcast & Postgres Changes, Private Storage, Deno Edge Functions)
+- **Serverless Control Plane:** Vercel serverless routes (`frontend/api/*`) + Meta Embedded Signup & Webhook Router
+- **AI & Messaging:** Google Gemini API (`gemini-2.5-flash` / `2.0-flash`) + Meta WhatsApp Cloud API (`v21.0`)
+
+---
+
+## Repository Structure
+
+```text
 cms/
-├── backend/               # FastAPI Modular Monolith REST API
-│   ├── alembic/           # Versioned Database Migrations
-│   ├── app/
-│   │   ├── api/v1/        # Health, Auth, Clinic, Users API routers
-│   │   ├── core/          # Config, Database, Security, Audit Logger
-│   │   ├── models/        # SQLAlchemy 2 Relational Models
-│   │   └── schemas/       # Pydantic v2 Validation Schemas
-│   ├── tests/             # Automated Pytest Suite
-│   └── pg_data/           # Dedicated Local PostgreSQL Database Cluster
-├── frontend/              # React 19 + TypeScript Desktop Frontend
+├── frontend/
+│   ├── api/                 # Vercel serverless routes (clinic-lookup, health, meta webhooks)
 │   ├── src/
-│   │   ├── components/    # AppShell, Sidebar, TopNav, StatusBar
-│   │   ├── context/       # AuthContext, StatusContext
-│   │   ├── pages/         # Login, Dashboard, Module Placeholders
-│   │   └── types/         # TypeScript Interfaces
-│   └── src-tauri/         # Tauri 2 Desktop Configuration
-├── start-dev.bat          # Complete Windows Development Launcher
-├── start-backend.bat      # Standalone Backend Server Launcher
-├── start-frontend.bat     # Standalone Desktop UI Launcher
-├── init-db.bat            # Database Initialization & Migration Script
-├── DATABASE_SCHEMA.md     # Relational Database Specification
-├── SYSTEM_ARCHITECTURE.md # System Architecture & ER Diagrams
-└── TESTING_GUIDE.md       # Automated & Manual Test Guide
+│   │   ├── components/      # Shared UI, EMR (SOAP, Allergies, BodyMap, AI Scribe), Telemedicine WebRTC, Scanner
+│   │   ├── context/         # AuthContext, StatusContext
+│   │   ├── features/        # Reception, Doctor, Pharmacist, Branches, Loyalty, Governance, Backup/Offline
+│   │   ├── lib/             # Supabase client, modular routers (Phase 2-7), IndexedDB store, PDF & GST helpers
+│   │   └── pages/           # Login portals, Public Booking, Patient Portal, Telemedicine Join, Consultation
+│   ├── src-tauri/           # Tauri 2 desktop configuration & Rust shell
+│   └── tests/               # Node test runner suite (npm test)
+├── supabase/
+│   ├── migrations/          # SQL schema, RLS, atomic RPCs & triggers (0001 - 0028)
+│   ├── functions/           # 8 hardened Deno Edge Functions + _shared WhatsApp & security libraries
+│   └── config.toml          # Edge Function JWT verification settings
+├── docs/
+│   ├── SECURITY_AND_RLS.md  # Multi-tenant isolation, RBAC matrix, Vault, AI & backup security controls
+│   └── DEPLOYMENT_GUIDE.md  # Supabase push, Edge deploy, pg_cron, Vercel & Tauri release runbook
+└── CLINIQ_COMPLETE_FEATURE_IMPLEMENTATION.md
 ```
 
 ---
 
-### Automated Verification
+## Local Verification Commands
 
-Execute the test suites:
 ```powershell
-# Backend Pytest Suite (10 passing tests)
-cd backend
-python -m pytest tests/ -v
-
-# Frontend Production Build & TypeScript Verification
-cd ../frontend
-npm run build
+cd frontend
+npm install
+npm run lint     # TypeScript check (tsc --noEmit)
+npm test         # Automated Node test suite across baseline & Phases 2-8
+npm run build    # Production bundle (tsc && vite build)
 ```
+
+For live cloud deployment steps, database migrations, Edge Function secrets, and Windows desktop packaging, see [DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) and [SECURITY_AND_RLS.md](docs/SECURITY_AND_RLS.md).

@@ -16,6 +16,12 @@ export interface AppointmentCardData {
   queue_position?: number | null;
   checkin_method?: string | null;
   is_walk_in?: boolean;
+  appointment_type?: string | null;
+  noshow_risk?: {
+    risk_score: number;
+    risk_level: string;
+    risk_factors?: string[];
+  } | null;
 }
 
 export interface AppointmentCardProps {
@@ -60,6 +66,25 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
             {appointment.checkin_method === 'DIGITAL_SELF_CHECKIN' && (
               <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[10px] font-bold border border-teal-200">
                 Digital Check-In
+              </span>
+            )}
+            {String(appointment.appointment_type || '').toUpperCase() === 'TELEMEDICINE' && (
+              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold border border-indigo-200">
+                Telemedicine
+              </span>
+            )}
+            {appointment.noshow_risk && (
+              <span
+                title={(appointment.noshow_risk.risk_factors || []).join(' • ')}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  appointment.noshow_risk.risk_level === 'HIGH'
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : appointment.noshow_risk.risk_level === 'MEDIUM'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}
+              >
+                No-Show Risk: {appointment.noshow_risk.risk_level} ({appointment.noshow_risk.risk_score}%)
               </span>
             )}
           </div>
