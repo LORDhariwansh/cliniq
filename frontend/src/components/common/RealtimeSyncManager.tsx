@@ -20,6 +20,7 @@ const REALTIME_TABLES = [
   'whatsapp_messages',
   'automation_jobs',
   'patient_feedback',
+  'telemedicine_sessions',
 ];
 
 export const RealtimeSyncManager: React.FC = () => {

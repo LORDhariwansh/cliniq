@@ -203,3 +203,23 @@ test('Migration 0029, executor, and shareUtils fix patient_communication_consent
   const waUrl = buildWhatsAppShareUrl('+91 6266954408', msg);
   assert.ok(waUrl.startsWith('https://wa.me/916266954408?text='));
 });
+
+test('Migration 0030 & Telemedicine UI reopen COMPLETED rooms, support Rejoin, and subscribe to live updates', () => {
+  const mig30 = fs.readFileSync(
+    path.join(REPO_ROOT, 'supabase/migrations/202612190030_cliniq_reopen_completed_telemedicine_sessions.sql'),
+    'utf8',
+  );
+  const rtSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend/src/components/common/RealtimeSyncManager.tsx'), 'utf8');
+  const telePage = fs.readFileSync(
+    path.join(REPO_ROOT, 'frontend/src/features/telemedicine/TelemedicineWorkspacePage.tsx'),
+    'utf8',
+  );
+
+  assert.match(mig30, /status IN \('CANCELLED', 'COMPLETED'\) AND v_appt_open/);
+  assert.match(mig30, /p_consent AND ts\.status IN \('SCHEDULED', 'COMPLETED'\)/);
+  assert.match(mig30, /REVOKE ALL ON FUNCTION public\.create_telemedicine_session_atomic\(JSONB\) FROM PUBLIC, anon/);
+  assert.match(mig30, /REVOKE ALL ON FUNCTION public\.record_telemedicine_patient_consent_service\(TEXT, BOOLEAN, TEXT\) FROM PUBLIC, anon, authenticated/);
+  assert.match(rtSrc, /'telemedicine_sessions'/);
+  assert.match(telePage, /cliniq:realtime-sync/);
+  assert.match(telePage, /Rejoin/);
+});

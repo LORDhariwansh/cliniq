@@ -82,6 +82,14 @@ export const TelemedicineWorkspacePage: React.FC = () => {
 
   useEffect(() => {
     void loadData();
+    const onSync = (ev: Event) => {
+      const table = (ev as CustomEvent<{ table?: string }>).detail?.table;
+      if (!table || table === '*' || table === 'telemedicine_sessions' || table === 'appointments') {
+        void loadData();
+      }
+    };
+    window.addEventListener('cliniq:realtime-sync', onSync);
+    return () => window.removeEventListener('cliniq:realtime-sync', onSync);
   }, []);
 
   const notifyDeliveryOutcome = (
@@ -249,9 +257,12 @@ export const TelemedicineWorkspacePage: React.FC = () => {
   };
 
   const handleStartDoctorRoom = async (session: any) => {
-    setActiveSession(session);
+    setActiveSession({ ...session, status: 'IN_PROGRESS' });
     setSessionNotes(session.session_notes || '');
     setConsentChecked(Boolean(session.patient_consent_captured));
+    setSessions((prev) =>
+      prev.map((row) => (row.id === session.id ? { ...row, status: 'IN_PROGRESS' } : row)),
+    );
     await apiRequest(`/telemedicine/sessions/${session.id}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status: 'IN_PROGRESS' }),
@@ -344,6 +355,33 @@ export const TelemedicineWorkspacePage: React.FC = () => {
       key: 'status',
       header: 'Status',
       render: (s) => <StatusBadge status={s.status} domain="general" />,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (s) => (
+        <div className="inline-flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            loading={sharingSessionId === s.id}
+            leftIcon={<Share2 className="w-3.5 h-3.5" />}
+            onClick={() => handleShareOrCopyLink(s, false)}
+          >
+            Share Link
+          </Button>
+          {String(s.status || '').toUpperCase() !== 'CANCELLED' && (
+            <Button
+              size="sm"
+              leftIcon={<Video className="w-3.5 h-3.5" />}
+              onClick={() => handleStartDoctorRoom(s)}
+            >
+              Rejoin
+            </Button>
+          )}
+        </div>
+      ),
     },
   ];
 
