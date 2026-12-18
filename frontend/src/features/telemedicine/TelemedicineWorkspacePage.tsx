@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
+  ArrowUp,
   CheckCircle2,
   Clock,
   FileText,
@@ -15,7 +17,12 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { apiRequest, getLocalTodayIso } from '../../lib/api';
 import { buildTelemedicineJoinUrl, formatCallDuration } from '../../lib/phase6Helpers';
-import { copyTextReliably } from '../../lib/shareUtils';
+import {
+  copyTextReliably,
+  DEFAULT_PUBLIC_APP_URL,
+  isProtectedDeploymentPreviewOrigin,
+  resolvePublicAppOrigin,
+} from '../../lib/shareUtils';
 import {
   ShareTelemedicineLinkModal,
   TelemedicineShareState,
@@ -56,6 +63,23 @@ export const TelemedicineWorkspacePage: React.FC = () => {
   const [sessionNotes, setSessionNotes] = useState('');
   const [consentChecked, setConsentChecked] = useState(false);
   const [savingNotes, setSavingNotes] = useState(false);
+  const videoRoomRef = useRef<HTMLDivElement | null>(null);
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const onProtectedPreviewOrigin = isProtectedDeploymentPreviewOrigin(currentOrigin);
+  const publicAppOrigin = resolvePublicAppOrigin(currentOrigin);
+
+  const scrollToVideoRoom = () => {
+    if (typeof window === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      videoRoomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  useEffect(() => {
+    if (activeSession?.id) {
+      scrollToVideoRoom();
+    }
+  }, [activeSession?.id]);
 
   const loadData = async () => {
     setLoading(true);
@@ -136,11 +160,11 @@ export const TelemedicineWorkspacePage: React.FC = () => {
         body: JSON.stringify({
           appointment_id: selectedApptId,
           send_whatsapp: sendWhatsappInvite,
-          app_base_url: window.location.origin,
+          app_base_url: publicAppOrigin,
         }),
       });
       const url = created?.raw_join_token
-        ? buildTelemedicineJoinUrl(created.raw_join_token, window.location.origin)
+        ? buildTelemedicineJoinUrl(created.raw_join_token, publicAppOrigin)
         : '';
       const copied = url ? await copyTextReliably(url) : false;
       notifyDeliveryOutcome(created?.room_code || 'Video Room', created?.whatsapp_delivery, copied);
@@ -180,11 +204,11 @@ export const TelemedicineWorkspacePage: React.FC = () => {
         body: JSON.stringify({
           appointment_id: session.appointment_id,
           send_whatsapp: sendWhatsApp,
-          app_base_url: window.location.origin,
+          app_base_url: publicAppOrigin,
         }),
       });
       const url = updated?.raw_join_token
-        ? buildTelemedicineJoinUrl(updated.raw_join_token, window.location.origin)
+        ? buildTelemedicineJoinUrl(updated.raw_join_token, publicAppOrigin)
         : '';
       if (!url) {
         notify('Unable to prepare patient join URL.', 'error');
@@ -228,11 +252,11 @@ export const TelemedicineWorkspacePage: React.FC = () => {
         body: JSON.stringify({
           appointment_id: appointmentId,
           send_whatsapp: true,
-          app_base_url: window.location.origin,
+          app_base_url: publicAppOrigin,
         }),
       });
       const url = updated?.raw_join_token
-        ? buildTelemedicineJoinUrl(updated.raw_join_token, window.location.origin)
+        ? buildTelemedicineJoinUrl(updated.raw_join_token, publicAppOrigin)
         : shareModalState?.joinUrl || '';
       notifyDeliveryOutcome(
         updated?.room_code || shareModalState?.roomCode || 'Video Room',
@@ -257,12 +281,17 @@ export const TelemedicineWorkspacePage: React.FC = () => {
   };
 
   const handleStartDoctorRoom = async (session: any) => {
+    if (activeSession?.id === session.id) {
+      scrollToVideoRoom();
+      return;
+    }
     setActiveSession({ ...session, status: 'IN_PROGRESS' });
     setSessionNotes(session.session_notes || '');
     setConsentChecked(Boolean(session.patient_consent_captured));
     setSessions((prev) =>
       prev.map((row) => (row.id === session.id ? { ...row, status: 'IN_PROGRESS' } : row)),
     );
+    scrollToVideoRoom();
     await apiRequest(`/telemedicine/sessions/${session.id}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status: 'IN_PROGRESS' }),
@@ -374,10 +403,11 @@ export const TelemedicineWorkspacePage: React.FC = () => {
           {String(s.status || '').toUpperCase() !== 'CANCELLED' && (
             <Button
               size="sm"
-              leftIcon={<Video className="w-3.5 h-3.5" />}
+              variant={activeSession?.id === s.id ? 'success' : 'primary'}
+              leftIcon={activeSession?.id === s.id ? <ArrowUp className="w-3.5 h-3.5" /> : <Video className="w-3.5 h-3.5" />}
               onClick={() => handleStartDoctorRoom(s)}
             >
-              Rejoin
+              {activeSession?.id === s.id ? 'Open Video' : 'Rejoin'}
             </Button>
           )}
         </div>
@@ -403,9 +433,30 @@ export const TelemedicineWorkspacePage: React.FC = () => {
         }
       />
 
+      {onProtectedPreviewOrigin && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">You are viewing an older Vercel preview URL</p>
+              <p className="text-amber-800 mt-0.5">
+                Patients cannot open preview URLs without Vercel login. Patient join links generated here automatically use the public clinic URL.
+              </p>
+            </div>
+          </div>
+          <a
+            href={`${DEFAULT_PUBLIC_APP_URL}/doctor/telemedicine`}
+            className="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap"
+          >
+            Open Main App URL
+          </a>
+        </div>
+      )}
+
       {activeSession && (
-        <div className="space-y-4">
+        <div ref={videoRoomRef} className="space-y-4 scroll-mt-20">
           <WebRtcVideoRoom
+            key={activeSession.id}
             roomCode={activeSession.room_code}
             role="DOCTOR"
             participantName={user?.full_name || activeSession.doctor_name || 'Doctor'}
@@ -424,6 +475,15 @@ export const TelemedicineWorkspacePage: React.FC = () => {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={sharingSessionId === activeSession.id}
+                  leftIcon={<Share2 className="w-3.5 h-3.5 text-indigo-600" />}
+                  onClick={() => handleShareOrCopyLink(activeSession, false)}
+                >
+                  Share Patient Link
+                </Button>
                 {isDoctorOrAdmin && (
                   <Button
                     size="sm"
@@ -517,6 +577,25 @@ export const TelemedicineWorkspacePage: React.FC = () => {
         />
       </div>
 
+      {activeSession && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span>
+              Live video room open above: <span className="font-mono">{activeSession.room_code}</span> ({activeSession.patient_name})
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="success"
+            leftIcon={<ArrowUp className="w-3.5 h-3.5" />}
+            onClick={scrollToVideoRoom}
+          >
+            Go to Video Room
+          </Button>
+        </div>
+      )}
+
       {tab === 'upcoming' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {upcomingSessions.length === 0 ? (
@@ -582,10 +661,11 @@ export const TelemedicineWorkspacePage: React.FC = () => {
                     )}
                     <Button
                       size="sm"
-                      leftIcon={<Video className="w-3.5 h-3.5" />}
+                      variant={activeSession?.id === s.id ? 'success' : 'primary'}
+                      leftIcon={activeSession?.id === s.id ? <ArrowUp className="w-3.5 h-3.5" /> : <Video className="w-3.5 h-3.5" />}
                       onClick={() => handleStartDoctorRoom(s)}
                     >
-                      {activeSession?.id === s.id ? 'In Room' : 'Join Video'}
+                      {activeSession?.id === s.id ? 'Open Video' : 'Join Video'}
                     </Button>
                   </div>
                 </div>

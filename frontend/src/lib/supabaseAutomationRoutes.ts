@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getFunctionUrl, requireSupabase } from './supabase';
+import { resolvePublicAppOrigin } from './shareUtils';
 import {
   buildPaymentReceiptPdfBlob,
   buildPrescriptionPdfBlob,
@@ -322,7 +323,7 @@ export async function handleExtendedSupabaseRoute(
     if (error) throw new Error(error.message);
     await callEdgeFunction(client, 'reminder-worker', {
       action: 'process_due',
-      app_base_url: typeof window !== 'undefined' ? window.location.origin : undefined,
+      app_base_url: typeof window !== 'undefined' ? resolvePublicAppOrigin(window.location.origin) : undefined,
     }).catch(() => null);
     return data;
   }
@@ -330,7 +331,7 @@ export async function handleExtendedSupabaseRoute(
   if (path === '/automation/worker/run' && method === 'POST') {
     return await callEdgeFunction(client, 'reminder-worker', {
       action: 'process_due',
-      app_base_url: typeof window !== 'undefined' ? window.location.origin : undefined,
+      app_base_url: typeof window !== 'undefined' ? resolvePublicAppOrigin(window.location.origin) : undefined,
     });
   }
 
@@ -341,7 +342,7 @@ export async function handleExtendedSupabaseRoute(
       p_appointment_id: checkinTokMatch[1],
     });
     if (error) throw new Error(error.message);
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const origin = typeof window !== 'undefined' ? resolvePublicAppOrigin(window.location.origin) : '';
     return {
       ...data,
       checkin_url: data?.public_token ? `${origin}/checkin/${data.public_token}` : '',

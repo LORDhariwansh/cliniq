@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, getLocalTodayIso } from '../../../lib/api';
 import { buildTelemedicineJoinUrl } from '../../../lib/phase6Helpers';
-import { copyTextReliably } from '../../../lib/shareUtils';
+import { copyTextReliably, resolvePublicAppOrigin } from '../../../lib/shareUtils';
 import {
   ShareTelemedicineLinkModal,
   TelemedicineShareState,
@@ -287,11 +287,11 @@ export const AppointmentsWorkspacePage: React.FC = () => {
         body: JSON.stringify({
           appointment_id: appt.id,
           send_whatsapp: true,
-          app_base_url: window.location.origin,
+          app_base_url: resolvePublicAppOrigin(window.location.origin),
         }),
       });
       const joinUrl = sess?.raw_join_token
-        ? buildTelemedicineJoinUrl(sess.raw_join_token, window.location.origin)
+        ? buildTelemedicineJoinUrl(sess.raw_join_token, resolvePublicAppOrigin(window.location.origin))
         : '';
       const copied = joinUrl ? await copyTextReliably(joinUrl) : false;
       const delivery = sess?.whatsapp_delivery || null;
@@ -344,11 +344,11 @@ export const AppointmentsWorkspacePage: React.FC = () => {
         body: JSON.stringify({
           appointment_id: appointmentId,
           send_whatsapp: true,
-          app_base_url: window.location.origin,
+          app_base_url: resolvePublicAppOrigin(window.location.origin),
         }),
       });
       const joinUrl = sess?.raw_join_token
-        ? buildTelemedicineJoinUrl(sess.raw_join_token, window.location.origin)
+        ? buildTelemedicineJoinUrl(sess.raw_join_token, resolvePublicAppOrigin(window.location.origin))
         : teleShareState?.joinUrl || '';
       const delivery = sess?.whatsapp_delivery || null;
       const st = String(delivery?.status || '').toUpperCase();

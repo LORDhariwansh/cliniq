@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getFunctionUrl, SUPABASE_ANON_KEY } from './supabase';
 import { computeLocalNoShowRisk, redactPhiForClinicalAi } from './phase6Helpers';
+import { resolvePublicAppOrigin } from './shareUtils';
 
 export interface Phase6RouteCtx {
   userId: string;
@@ -291,7 +292,7 @@ export async function routeSupabasePhase6Request(
 
   if (path === '/telemedicine/sessions' && method === 'POST') {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const appBaseUrl = bodyObj?.app_base_url || origin;
+    const appBaseUrl = resolvePublicAppOrigin(bodyObj?.app_base_url || origin);
     const { data, error } = await client.rpc('create_telemedicine_session_atomic', {
       p_payload: {
         ...bodyObj,

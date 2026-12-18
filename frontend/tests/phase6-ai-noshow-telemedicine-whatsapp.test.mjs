@@ -12,7 +12,10 @@ import {
 import {
   buildTelemedicineShareMessage,
   buildWhatsAppShareUrl,
+  DEFAULT_PUBLIC_APP_URL,
+  isProtectedDeploymentPreviewOrigin,
   normalizeWhatsAppDigits,
+  resolvePublicAppOrigin,
 } from '../src/lib/shareUtils.ts';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -222,4 +225,42 @@ test('Migration 0030 & Telemedicine UI reopen COMPLETED rooms, support Rejoin, a
   assert.match(rtSrc, /'telemedicine_sessions'/);
   assert.match(telePage, /cliniq:realtime-sync/);
   assert.match(telePage, /Rejoin/);
+});
+
+test('Public origin helper blocks SSO preview hash URLs and telemedicine room auto-scrolls into view', () => {
+  assert.equal(isProtectedDeploymentPreviewOrigin('https://frontend-43gadjvon-lordhariwansh.vercel.app'), true);
+  assert.equal(isProtectedDeploymentPreviewOrigin('https://frontend-40hqcbfgi-lordhariwansh.vercel.app'), true);
+  assert.equal(isProtectedDeploymentPreviewOrigin(DEFAULT_PUBLIC_APP_URL), false);
+  assert.equal(isProtectedDeploymentPreviewOrigin('http://localhost:5173'), false);
+  assert.equal(isProtectedDeploymentPreviewOrigin('https://clinic.example.com'), false);
+
+  assert.equal(
+    resolvePublicAppOrigin('https://frontend-43gadjvon-lordhariwansh.vercel.app'),
+    DEFAULT_PUBLIC_APP_URL,
+  );
+  assert.equal(resolvePublicAppOrigin(`${DEFAULT_PUBLIC_APP_URL}/`), DEFAULT_PUBLIC_APP_URL);
+  assert.equal(resolvePublicAppOrigin('http://localhost:5173'), 'http://localhost:5173');
+  assert.equal(resolvePublicAppOrigin('https://clinic.example.com'), 'https://clinic.example.com');
+
+  const telePage = fs.readFileSync(
+    path.join(REPO_ROOT, 'frontend/src/features/telemedicine/TelemedicineWorkspacePage.tsx'),
+    'utf8',
+  );
+  const apptPage = fs.readFileSync(
+    path.join(REPO_ROOT, 'frontend/src/features/reception/appointments/AppointmentsWorkspacePage.tsx'),
+    'utf8',
+  );
+  const p6Routes = fs.readFileSync(path.join(REPO_ROOT, 'frontend/src/lib/supabasePhase6Routes.ts'), 'utf8');
+  const autoRoutes = fs.readFileSync(path.join(REPO_ROOT, 'frontend/src/lib/supabaseAutomationRoutes.ts'), 'utf8');
+
+  assert.match(telePage, /videoRoomRef/);
+  assert.match(telePage, /scrollIntoView/);
+  assert.match(telePage, /key=\{activeSession\.id\}/);
+  assert.match(telePage, /Go to Video Room/);
+  assert.match(telePage, /Open Video/);
+  assert.match(telePage, /resolvePublicAppOrigin/);
+  assert.doesNotMatch(telePage, /buildTelemedicineJoinUrl\([^,]+,\s*window\.location\.origin\s*\)/);
+  assert.doesNotMatch(apptPage, /buildTelemedicineJoinUrl\([^,]+,\s*window\.location\.origin\s*\)/);
+  assert.match(p6Routes, /resolvePublicAppOrigin/);
+  assert.match(autoRoutes, /resolvePublicAppOrigin/);
 });

@@ -4,6 +4,44 @@
  * and desktop browsers.
  */
 
+export const DEFAULT_PUBLIC_APP_URL = 'https://frontend-nine-tau-8i0ofqu5cl.vercel.app';
+
+const VERCEL_DEPLOYMENT_HASH_HOST_RE = /^frontend-[a-z0-9]{6,}-lordhariwansh\.vercel\.app$/i;
+
+export function isProtectedDeploymentPreviewOrigin(origin?: string | null): boolean {
+  const raw = String(origin ?? '').trim();
+  if (!raw) return false;
+  try {
+    return VERCEL_DEPLOYMENT_HASH_HOST_RE.test(new URL(raw).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function readConfiguredPublicAppUrl(): string {
+  try {
+    return String(import.meta.env.VITE_PUBLIC_APP_URL || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function resolvePublicAppOrigin(currentOrigin?: string | null): string {
+  const configured = readConfiguredPublicAppUrl().replace(/\/+$/, '');
+  if (configured) return configured;
+
+  const fallbackOrigin =
+    typeof currentOrigin === 'string'
+      ? currentOrigin.trim()
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : '';
+  const clean = fallbackOrigin.replace(/\/+$/, '');
+  if (!clean) return '';
+
+  return isProtectedDeploymentPreviewOrigin(clean) ? DEFAULT_PUBLIC_APP_URL : clean;
+}
+
 export async function copyTextReliably(text: string): Promise<boolean> {
   const value = String(text ?? '').trim();
   if (!value || typeof window === 'undefined') return false;
